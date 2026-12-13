@@ -38,6 +38,41 @@
     100% { opacity: 0; }
   }
   @keyframes fadein { to { opacity: 1; } }
+
+  /* 点开一只生命：染色体读取器 */
+  #insp {
+    position: fixed; right: 18px; top: 96px; width: 320px; max-height: calc(100vh - 130px);
+    overflow: hidden auto; display: none; padding: 12px 14px 14px;
+    background: linear-gradient(180deg, rgba(6,18,22,.92), rgba(4,12,16,.94));
+    border: 1px solid rgba(120,240,215,.18); border-radius: 10px;
+    font-size: 10px; letter-spacing: .06em; line-height: 1.6;
+    backdrop-filter: blur(9px); box-shadow: 0 18px 50px rgba(0,0,0,.55);
+  }
+  #insp.on { display: block; animation: fadein .3s ease forwards; }
+  #insp .hd { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+  #insp .hd b { font-size: 13px; letter-spacing: .12em; color: #eafff9; font-weight: 600; }
+  #insp .hd span { opacity: .45; }
+  #insp .row { display: flex; justify-content: space-between; gap: 10px; opacity: .82; }
+  #insp .row i { font-style: normal; opacity: .45; }
+  #insp .sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120,240,215,.12); }
+  #insp .sec .t { opacity: .4; text-transform: uppercase; letter-spacing: .18em; margin-bottom: 5px; }
+  /* 恐惧罗盘 */
+  #insp .cmp { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; align-items: end; height: 56px; }
+  #insp .cmp div { background: rgba(140,255,230,.07); border-radius: 1px; position: relative; height: 100%; }
+  #insp .cmp div i { position: absolute; left: 0; right: 0; bottom: 0; min-height: 2px;
+                     background: linear-gradient(180deg,#c9a0ff,#6f5bd6); border-radius: 1px;
+                     box-shadow: 0 0 8px rgba(180,140,255,.45); }
+  #insp .cmpx { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; opacity: .35; font-size: 8px; text-align: center; }
+  /* 染色体 */
+  #insp .hex { font-size: 8.5px; line-height: 1.5; letter-spacing: .04em; word-break: break-all;
+               max-height: 168px; overflow: auto; padding-right: 4px; }
+  #insp .hex span { opacity: .30; }
+  #insp .hex span.t { color: #7fffdc; opacity: .95; }
+  #insp .hex span.f { color: #c9a0ff; opacity: .95; }
+  #insp .hex span.h { color: #ffd08a; opacity: .55; }
+  #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
+  #insp .x:hover { opacity: 1; }
+  #insp .note { opacity: .34; margin-top: 8px; font-size: 9px; letter-spacing: .04em; }
 </style>
 </head>
 <body>
@@ -46,7 +81,8 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击 投放营养 · B 放入猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 时间流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div id="insp"></div>
 <div id="title">
   <div class="in">
     <h1>第一生命</h1>
@@ -542,6 +578,13 @@ class Cell {
     this.biteFlash = Math.max(0, (this.biteFlash || 0) - dt * 4);
     this.hurt = Math.max(0, (this.hurt || 0) - dt * 2);
 
+    // 传说会串味：贴着别的个体，两条血脉的恐惧会互相渗一点
+    const near = this.near;
+    if (near && near.dist < 42 && near.other.alive) {
+      const o = near.other, k = 0.12 * dt;
+      for (let d = 0; d < DIRS; d++) this.fear[d] += (o.fear[d] - this.fear[d]) * k;
+    }
+
     // 遗忘：这一生学到的恐惧会慢慢退回祖先留下的基线
     const fade = 0.05 * dt;
     for (let d = 0; d < DIRS; d++) this.fear[d] += (this.fearBase[d] - this.fear[d]) * fade;
@@ -619,7 +662,13 @@ class Cell {
       if (dx > CFG.world / 2) dx -= CFG.world; else if (dx < -CFG.world / 2) dx += CFG.world;
       if (dy > CFG.world / 2) dy -= CFG.world; else if (dy < -CFG.world / 2) dy += CFG.world;
       const d2 = dx * dx + dy * dy;
-      if (d2 < R2) c.fearAdd(Math.atan2(dy, dx), 0.10 * (1 - Math.sqrt(d2) / R));
+      if (d2 < R2) {
+        const w = 1 - Math.sqrt(d2) / R;
+        c.fearAdd(Math.atan2(dy, dx), 0.10 * w);
+        // 死者把最后的恐惧交给了活着的人
+        const k = 0.055 * w;
+        for (let d = 0; d < DIRS; d++) c.fear[d] += (this.fear[d] - c.fear[d]) * k;
+      }
     }
     puffs.push({ x: this.x, y: this.y, r: this.r, hue: this.hue, t: 0, prey: cause === 'prey' });
   }
@@ -632,7 +681,8 @@ let births = 0, deaths = 0, pop = 0, maxGeneration = 0, simTime = 0;
 let paused = false, speed = 1, follow = false;
 let watchCell = null;
 let extinctionTimer = 0;
-let sawPredator = false, sawGround = false, sawCulture = false;
+let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
+let legendMatch = 100;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -850,6 +900,12 @@ function step(dt) {
       }
       if (sawCulture) break;
     }
+  }
+
+  // 传说开始失真：全族都还怕着某个方向，那里却早就不死人了
+  if (!sawStale && sawCulture && pop > 20 && legendMatch < 68) {
+    sawStale = true;
+    log('传说开始失真 · 祖先怕的方向早就不死人了');
   }
 }
 
@@ -1296,6 +1352,85 @@ function drawSpark() {
 const statsEl = document.getElementById('stats');
 let hudTimer = 0;
 
+/* ═══════════════════════════════════════════════════════════════
+   4.5 · 点开一只生命：把它的染色体读给你听
+   ═══════════════════════════════════════════════════════════════ */
+let inspectCell = null;
+const DIRNAME = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
+
+function pickCell(sx, sy) {
+  let best = null, bestD = Infinity;
+  for (const c of cells) {
+    const dx = wrapD(c.x - sx), dy = wrapD(c.y - sy);
+    const d2 = dx * dx + dy * dy;
+    const rr = Math.max(c.r * 1.5, 7 / lastScale);
+    if (d2 < rr * rr && d2 < bestD) { bestD = d2; best = c; }
+  }
+  return best;
+}
+
+function openInspector(c) {
+  inspectCell = c;
+  if (c) renderInspector();
+}
+
+function closeInspector() {
+  inspectCell = null;
+  const el = document.getElementById('insp');
+  el.classList.remove('on');
+  el.innerHTML = '';
+}
+
+function byteSpan(b, cls) {
+  const hex = b.toString(16).padStart(2, '0');
+  return `<span class="${cls}">${hex}</span>`;
+}
+
+function renderInspector() {
+  const el = document.getElementById('insp');
+  const c = inspectCell;
+  if (!c) { el.classList.remove('on'); el.innerHTML = ''; return; }
+  el.classList.add('on');
+  const p = c.p;
+  const dirs = DIRNAME;
+  const bars = Array.from(c.fear, v =>
+    `<div><i style="height:${Math.round(clamp((v - 0.35) / 0.65, 0, 1) * 100)}%"></i></div>`).join('');
+  const cmpX = dirs.map(d => `<div>${d}</div>`).join('');
+
+  let hex = '';
+  for (let i = 0; i < GLEN; i++) {
+    const cls = i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
+    hex += byteSpan(c.gen.b[i], cls);
+    if ((i + 1) % 16 === 0) hex += '<br>';
+  }
+
+  el.innerHTML = `
+<div class="hd"><b>${c.alive ? 'NO.' + c.id : 'NO.' + c.id + ' · 已死亡'}</b>
+  <span>${c.gen.hex(6)} <span class="x" id="inspx">×</span></span></div>
+<div class="row"><i>世代</i><span>G${c.generation}</span></div>
+<div class="row"><i>年龄</i><span>${c.age.toFixed(1)}s / 寿命 ${(p.lifespan * 0.75).toFixed(0)}~${(p.lifespan * 1.25).toFixed(0)}s</span></div>
+<div class="row"><i>能量</i><span>${c.energy.toFixed(0)}</span></div>
+<div class="row"><i>半径</i><span>${c.r.toFixed(2)} / ${p.maxR.toFixed(2)}</span></div>
+<div class="row"><i>速度</i><span>${p.speed.toFixed(2)}</span></div>
+<div class="row"><i>感官</i><span>${p.sense.toFixed(0)}</span></div>
+<div class="row"><i>摄食 / 效率</i><span>${p.eat.toFixed(2)} / ${p.eff.toFixed(2)}</span></div>
+<div class="row"><i>咬合力</i><span style="color:${p.bite > 0.25 ? '#ffb066' : '#7fffdc'}">${p.bite.toFixed(3)}</span></div>
+<div class="row"><i>分泌</i><span>${p.signal.toFixed(2)}</span></div>
+<div class="row"><i>突变率</i><span>${p.mut.toFixed(3)}</span></div>
+<div class="sec">
+  <div class="t">恐惧罗盘 · 这一生 / 祖先</div>
+  <div class="cmp">${bars}</div>
+  <div class="cmpx">${cmpX}</div>
+</div>
+<div class="sec">
+  <div class="t">染色体 · ${GLEN} 字节</div>
+  <div class="hex">${hex}</div>
+  <div class="note">绿色 = 性状，紫色 = 继承来的恐惧，其余 = 44→10→3 的神经网络权重</div>
+</div>`;
+  const x = document.getElementById('inspx');
+  if (x) x.addEventListener('click', closeInspector);
+}
+
 function updateHUD() {
   const w = watchCell;
   const avgR = pop ? (cells.reduce((s, c) => s + c.r, 0) / pop) : 0;
@@ -1313,7 +1448,27 @@ function updateHUD() {
     }
   }
   const fAvg = pop ? (fSum.reduce((a, b) => a + b, 0) / (pop * DIRS)) : 0.5;
-  const DIRNAME = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
+
+  // 传说 vs 现状：祖先怕的方向，现在还危险吗？
+  let cx = 0, cy = 0;
+  for (const c of cells) { cx += c.x; cy += c.y; }
+  if (pop) { cx /= pop; cy /= pop; }
+  const truth = new Float32Array(DIRS);
+  let tMax = 0;
+  for (let d = 0; d < DIRS; d++) {
+    const a = (d / DIRS) * TAU;
+    let s = 0;
+    for (const rr of [150, 300, 450]) s += sampleArr(mem, cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+    truth[d] = s / 3;
+    if (truth[d] > tMax) tMax = truth[d];
+  }
+  let err = 0;
+  for (let d = 0; d < DIRS; d++) {
+    const fN = clamp((fSum[d] / Math.max(1, pop) - 0.5) / 0.34, 0, 1);
+    const tN = tMax > 0.03 ? truth[d] / tMax : 0;
+    err += Math.abs(fN - tN);
+  }
+  legendMatch = Math.round((1 - err / DIRS) * 100);
   const t = Math.floor(simTime);
   const carnPct = pop ? (carn / pop * 100) : 0;
 
@@ -1330,6 +1485,7 @@ function updateHUD() {
 <div><span class="k">警报素</span>${(Math.min(1, sigMax) * 100).toFixed(0)}% <span style="opacity:.35">此刻最浓处</span></div>
 <div><span class="k">骸骨层</span><b style="color:#e0873a">${(memMean * 100).toFixed(1)}%</b> <span style="opacity:.4">最深处 ${(Math.min(1, memPeak) * 100).toFixed(0)}%</span></div>
 <div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
+<div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
 <div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
 <div><span class="k">始祖基因</span><span style="opacity:.55">${seedHex}</span></div>
 `;
@@ -1386,6 +1542,8 @@ function reset() {
   deathBy.prey = 0; sawPredator = false;
   sawGround = false;
   sawCulture = false;
+  sawStale = false;
+  closeInspector();
   hist.pop.length = 0; hist.gen.length = 0; hist.t = 0;
   uid = 1;
   cam.x = CFG.world / 2; cam.y = CFG.world / 2;
@@ -1401,6 +1559,7 @@ function reset() {
 
 let last = performance.now(), acc = 0;
 let fpsAvg = 60, stepMs = 0, lastScale = 1, lastView = 900;
+let inspTimer = 0;
 const prof = { bg: 0, dust: 0, field: 0, cells: 0, spark: 0 };
 const FIXED = 1 / 60;
 
@@ -1424,6 +1583,9 @@ function frame(now) {
   hudTimer += raw;
   if (hudTimer > 0.2) { hudTimer = 0; updateHUD(); }
 
+  inspTimer += raw;
+  if (inspTimer > 0.18) { inspTimer = 0; if (inspectCell) renderInspector(); }
+
   requestAnimationFrame(frame);
 }
 
@@ -1433,6 +1595,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'f' || e.key === 'F') follow = !follow;
   else if (e.key === 'r' || e.key === 'R') reset();
   else if (e.key === 'b' || e.key === 'B') releasePredator();
+  else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
   else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
 });
@@ -1445,7 +1608,10 @@ canvas.addEventListener('pointerdown', e => {
   const wy = cam.y + (e.clientY - H / 2) / scale;
   const x = ((wx % CFG.world) + CFG.world) % CFG.world;
   const y = ((wy % CFG.world) + CFG.world) % CFG.world;
-  addNutrient(x, y, 0.85, 4.5);
+  // 点到生命：拉开它的染色体；点到空地：喂一口
+  const hit = pickCell(wx, wy);
+  if (hit) openInspector(hit);
+  else addNutrient(x, y, 0.85, 4.5);
 });
 
 reset();
@@ -1492,6 +1658,14 @@ window.__LIFE__ = {
     };
   },
   predator: releasePredator,
+  inspect(i = 0) { const c = cells[Math.max(0, Math.min(cells.length - 1, i))]; openInspector(c || null); return c ? c.id : null; },
+  scariest() {
+    let best = 0, bi = 0;
+    cells.forEach((c, i) => { const m = Math.max(...c.fearBase); if (m > best) { best = m; bi = i; } });
+    openInspector(cells[bi] || null);
+    return { i: bi, fear: +best.toFixed(3) };
+  },
+  closeInspector,
   setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },
   // 不依赖 rAF 的推进：用于离线验证生态长跑（后台标签会被浏览器节流）
   advance(sec) {

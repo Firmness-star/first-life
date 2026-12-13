@@ -948,9 +948,9 @@ function step(dt) {
   }
 
   // 第一个不信祖先的人活着走完了那条路
-  if (!sawDoubt && legendsBroken > 0) {
+  if (!sawDoubt && legendsBroken > 150) {
     sawDoubt = true;
-    log('有生命走进了传说里的死地 · 那里什么也没有');
+    log('有生命走进了传说里的死地 · 那里什么也没有 · 传说被撕开一道口子');
   }
 }
 

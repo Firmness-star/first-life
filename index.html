@@ -128,6 +128,11 @@ const CFG = {
   memDecay: 0.010,   // 骸骨层每秒衰减（比警报素慢两个数量级）
   memDiffuse: 0.002, // 骸骨层扩散 / 帧
   memGain: 0.62,     // 一次死亡往水里沉多少
+  islandR: 300,      // 中央陆地的半径（世界边长 1800）
+  shallowR: 430,     // 浅滩：光照满格的范围
+  deepR: 1150,       // 到这里光基本没了
+  landFood: 6.0,     // 岸上腐殖的再生倍率
+  landDrain: 7.0,    // 上岸后每秒失水（干燥的代价）
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -139,6 +144,9 @@ const sig = new Float32Array(NCELL);
 const sigTmp = new Float32Array(NCELL);
 /* 第三张场：生命密度（每步重建，用来让个体「闻」到同类） */
 const bioField = new Float32Array(NCELL);
+/* 第四、第五张：光照图与陆地掩膜（静态，用来分出浅滩 / 深渊 / 岸） */
+const lightMap = new Float32Array(NCELL);
+const landMap = new Float32Array(NCELL);
 /* 第四张场：骸骨层（谁在这里死过——比警报素慢得多，是海自己的记忆） */
 const mem = new Float32Array(NCELL);
 const memTmp = new Float32Array(NCELL);
@@ -166,6 +174,33 @@ function initField() {
       field[y * GW + x] = clamp(n * 0.95, 0, 1);
     }
   }
+}
+
+/* 世界地形：中央一座岛，岛外是浅滩，越远越深（环形世界的「距离」要按环面算） */
+const ISLAND_C = CFG.world * 0.5;
+function worldDist(x, y) {
+  let dx = x - ISLAND_C, dy = y - ISLAND_C;
+  const W = CFG.world;
+  dx -= Math.round(dx / W) * W;
+  dy -= Math.round(dy / W) * W;
+  return Math.hypot(dx, dy);
+}
+function initTerrain() {
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
+      const d = worldDist(px, py);
+      const i = gy * GW + gx;
+      lightMap[i] = clamp(1 - (d - CFG.shallowR) / (CFG.deepR - CFG.shallowR), 0.26, 1);
+      landMap[i] = d < CFG.islandR ? 1 : 0;
+    }
+  }
+}
+function lightAt(x, y) {
+  return sampleArr(lightMap, x, y);
+}
+function onLand(x, y) {
+  return sampleArr(landMap, x, y) > 0.5;
 }
 function sampleField(x, y) {
   let gx = (x / GS) % GW; if (gx < 0) gx += GW;
@@ -282,6 +317,8 @@ class Genome {
       reach:   this.sl(17, 1.05, 1.78),    // 口腔能伸多远（相对自己+对方半径）
       signal:  this.sl(18, 0.0, 1.0),      // 分泌警报素的倾向
       deceit:  this.sl(14, 0.0, 1.0),      // 撒谎：把「危险」喊成「有吃的」
+      land:    this.sl(15, 0.0, 1.0),      // 登陆：能离开水，去岸上吃腐殖
+      stick:   this.sl(16, 0.0, 1.0),      // 黏着：和同伴抱在一起，变成多细胞
       warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
       // ── 第四层：继承来的「恐惧罗盘」──
       fearBase: this.fearVector(),
@@ -340,6 +377,8 @@ class Genome {
     set(19, 0.25);           // warmth
     set(13, 0.15);           // doubt：先信祖先，偶尔也会有不信的
     set(14, 0.04);           // deceit：默认诚实
+    set(15, 0.02);           // land：默认离不开水
+    set(16, 0.02);           // stick：默认独居
     for (let d = 0; d < DIRS; d++) set(FEAR + d, 0.5);   // 恐惧罗盘：出生时一片空白
 
     const { W1, B1, W2, B2 } = g.brain();
@@ -388,6 +427,31 @@ class Genome {
   }
 
   /* 猎手：趋化性从「营养通道」挪到「同类通道」——它闻到的是活的猎物 */
+  static multi() {
+    const g = Genome.seeded();
+    const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
+    set(16, 0.96);           // stick：紧紧抱住同伴
+    set(2, 0.30);            // speed
+    set(3, 0.50);            // sense
+    set(4, 1.10);            // eat
+    set(5, 1.35);            // eff
+    set(7, 205 / 360);       // hue：偏紫
+    set(10, 0.5);            // 不分泌信号
+    return g;
+  }
+
+  static settler() {
+    const g = Genome.seeded();
+    const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
+    set(15, 0.94);           // land：离开水
+    set(2, 0.35);            // speed：在岸上不需要游得很快
+    set(3, 0.55);            // sense
+    set(4, 1.20);            // eat：腐殖很浓
+    set(5, 1.30);            // eff
+    set(7, 42 / 360);        // hue：偏土黄
+    return g;
+  }
+
   static hunter() {
     const g = Genome.seeded();
     const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
@@ -544,6 +608,25 @@ class Cell {
     if (this.x < 0) this.x += CFG.world; else if (this.x >= CFG.world) this.x -= CFG.world;
     if (this.y < 0) this.y += CFG.world; else if (this.y >= CFG.world) this.y -= CFG.world;
 
+    // 岸：没有演化出「登陆」的身体，撞上去只能被弹回来
+    const dLand = worldDist(this.x, this.y);
+    if (dLand < CFG.islandR) {
+      if (p.land < 0.5) {
+        let dx = this.x - ISLAND_C, dy = this.y - ISLAND_C;
+        const W = CFG.world;
+        dx -= Math.round(dx / W) * W; dy -= Math.round(dy / W) * W;
+        const n = Math.hypot(dx, dy) || 1;
+        const ux = dx / n, uy = dy / n;
+        this.x = ISLAND_C + ux * (CFG.islandR + 1.5);
+        this.y = ISLAND_C + uy * (CFG.islandR + 1.5);
+        const vn = this.vx * ux + this.vy * uy;
+        if (vn < 0) { this.vx -= 1.8 * vn * ux; this.vy -= 1.8 * vn * uy; }
+      } else {
+        // 上岸：干燥会一直夺走水分
+        this.energy -= (1 - p.land) * CFG.landDrain * dt;
+      }
+    }
+
     // 进食
     const gx = (this.x / GS) | 0, gy = (this.y / GS) | 0;
     const idx = (((gy % GH) + GH) % GH) * GW + (((gx % GW) + GW) % GW);
@@ -595,6 +678,26 @@ class Cell {
       this.energy -= emit * dt * 0.5;
     }
     this.biteFlash = Math.max(0, (this.biteFlash || 0) - dt * 4);
+
+    // ── 多细胞：会「黏」的个体互相拉住，并且均分能量 ──
+    if (p.stick > 0.55) {
+      const nb2 = this.near;
+      if (nb2 && nb2.other.alive && nb2.other.p.stick > 0.55 && nb2.dist < 40) {
+        const o = nb2.other;
+        const dx = wrapD(o.x - this.x), dy = wrapD(o.y - this.y);
+        const d = Math.hypot(dx, dy) || 1;
+        const pull = (d - (this.r + o.r + 1)) * 0.9 * p.stick * dt;
+        this.vx += (dx / d) * pull;
+        this.vy += (dy / d) * pull;
+        // 与同伴共享能量：饿的那个会被喂一口，撑的那个会分出去
+        const dE = (o.energy - this.energy) * 0.055 * dt * p.stick;
+        this.energy += dE;
+        o.energy -= dE;
+        this.bonded = 1;
+      } else {
+        this.bonded = Math.max(0, (this.bonded || 0) - dt);
+      }
+    }
     this.hurt = Math.max(0, (this.hurt || 0) - dt * 2);
 
     // 传说会串味：贴着别的个体，两条血脉的恐惧会互相渗一点
@@ -730,7 +833,7 @@ let watchCell = null;
 let extinctionTimer = 0;
 let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
 let legendMatch = 100;
-let legendsBroken = 0, sawDoubt = false, sawLie = false;
+let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -763,7 +866,9 @@ function stepField(dt) {
   const g = CFG.regen * dt;
   for (let i = 0; i < NCELL; i++) {
     const f = field[i];
-    field[i] = f + g * (1 - f) * (0.30 + f * f);
+    // 浅滩有光，藻长得快；深渊只有从上面沉下来的东西；岸上堆的是腐殖
+    const grow = g * (0.35 + lightMap[i] * 1.15) * (1 + landMap[i] * CFG.landFood);
+    field[i] = f + grow * (1 - f) * (0.30 + f * f);
   }
 
   if (Math.random() < CFG.bloom * dt) {
@@ -1296,6 +1401,28 @@ function draw(t) {
   ctx.scale(scale, scale);
   ctx.translate(-cam.x, -cam.y);
 
+  // ── 中央陆地：一座从深渊里冒出来的岛 ──
+  {
+    const ix = cam.x + wrapD(ISLAND_C - cam.x);
+    const iy = cam.y + wrapD(ISLAND_C - cam.y);
+    if (Math.abs(ix - cam.x) < lastView && Math.abs(iy - cam.y) < lastView) {
+      const g = ctx.createRadialGradient(ix, iy, CFG.islandR * 0.2, ix, iy, CFG.islandR * 1.35);
+      g.addColorStop(0, 'rgba(46,40,30,1)');
+      g.addColorStop(0.62, 'rgba(30,26,20,1)');
+      g.addColorStop(0.88, 'rgba(52,58,48,0.55)');
+      g.addColorStop(1, 'rgba(20,40,40,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(ix, iy, CFG.islandR * 1.35, 0, TAU); ctx.fill();
+      // 岸线
+      ctx.strokeStyle = 'rgba(190,225,200,0.30)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(ix, iy, CFG.islandR, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = 'rgba(120,190,170,0.14)';
+      ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.arc(ix, iy, CFG.islandR + 6, 0, TAU); ctx.stroke();
+    }
+  }
+
   // 死亡余烬
   for (const pf of puffs) {
     const k = pf.t / 2.2;
@@ -1528,6 +1655,13 @@ function updateHUD() {
   let dSum = 0, dTop = 0;
   for (const c of cells) { dSum += c.doubt; if (c.doubt > dTop) dTop = c.doubt; }
   const dAvg = pop ? dSum / pop : 0;
+  // 多细胞：黏在一起的个体算「已经在群体里」
+  let bonded = 0;
+  for (const c of cells) if (c.p.stick > 0.55 && c.bonded > 0) bonded++;
+  const clusters = Math.round(bonded / 2);
+  // 登陆者：真正踩着岸在岸上活着的（不只是一个 land 基因）
+  let landers = 0;
+  for (const c of cells) if (onLand(c.x, c.y)) landers++;
   // 撒谎者：把危险喊成安全的那种人
   let lies = 0;
   for (const c of cells) if (c.p.deceit > 0.52) lies++;
@@ -1570,6 +1704,8 @@ function updateHUD() {
 <div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
 <div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
+<div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
+<div><span class="k">登陆者</span><b style="color:#ffe6a8">${landers}</b> <span style="opacity:.4">离开了水</span></div>
 <div><span class="k">怀疑</span><b style="color:#ffd76b">${(dAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最高 ${(dTop * 100).toFixed(0)}% · 已破除 ${legendsBroken} 条传说</span></div>
 <div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
 <div><span class="k">始祖基因</span><span style="opacity:.55">${seedHex}</span></div>
@@ -1582,7 +1718,11 @@ function spawnPrimordial(prewired = false) {
   const gen = prewired ? Genome.random() : Genome.seeded();
   if (!prewired) seedHex = gen.hex(8);
   const p = gen.pheno();
-  const c = new Cell(gen, CFG.world / 2 + rnd(-60, 60), CFG.world / 2 + rnd(-60, 60),
+  // 第一口呼吸在岸边：岛缘之外的一潭浅水
+  const ang0 = rnd(0, TAU), rr = CFG.islandR + 150;
+  const c = new Cell(gen,
+                     CFG.world / 2 + Math.cos(ang0) * rr + rnd(-40, 40),
+                     CFG.world / 2 + Math.sin(ang0) * rr + rnd(-40, 40),
                      p.birthR, 60, 0, null);
   c.divideFlash = 1;
   cells.push(c);
@@ -1620,12 +1760,52 @@ function releasePredator() {
   log('你往海里放进了 ' + n + ' 只猎手 · ' + gen.hex(4));
 }
 
+/* 神迹：把三只会抱团的生命放进海里，看它们能不能变成「一只」 */
+function releaseMulti() {
+  const gen = Genome.multi();
+  const p = gen.pheno();
+  const bx = cam.x, by = cam.y;
+  for (let i = 0; i < 3; i++) {
+    const a = rnd(0, TAU), rr = rnd(30, 70);
+    const c = new Cell(gen.child(0.02),
+                       (bx + Math.cos(a) * rr + CFG.world) % CFG.world,
+                       (by + Math.sin(a) * rr + CFG.world) % CFG.world,
+                       p.maxR * 0.85, 140, 0, null);
+    c.divideFlash = 1;
+    cells.push(c);
+    puffs.push({ x: c.x, y: c.y, r: c.r * 2, hue: 285, t: 0 });
+  }
+  log('你往海里放进了 3 只会抱团的种 · ' + gen.hex(4));
+}
+
+/* 神迹：把三只会登陆的生命放在浅滩上，看它们能不能爬上去 */
+function releaseSettler() {
+  const gen = Genome.settler();
+  const p = gen.pheno();
+  const base = rnd(0, TAU);
+  for (let i = 0; i < 3; i++) {
+    const a = base + i * 0.22;
+    const rr = CFG.islandR + 55;
+    const c = new Cell(gen.child(0.02),
+                       (CFG.world / 2 + Math.cos(a) * rr + CFG.world) % CFG.world,
+                       (CFG.world / 2 + Math.sin(a) * rr + CFG.world) % CFG.world,
+                       p.maxR * 0.9, 150, 0, null);
+    c.divideFlash = 1;
+    cells.push(c);
+    puffs.push({ x: c.x, y: c.y, r: c.r * 2, hue: 42, t: 0 });
+  }
+  cam.x = CFG.world / 2; cam.y = CFG.world / 2;
+  log('你往浅滩上放进了 3 只陆生种 · ' + gen.hex(4));
+}
+
 function reset() {
   cells = []; newborns = []; puffs = []; events = [];
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
   deathBy.starve = 0; deathBy.age = 0;
   deathBy.prey = 0; sawPredator = false;
   sawGround = false;
+  sawLander = false;
+  sawMulti = false;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -1634,10 +1814,11 @@ function reset() {
   uid = 1;
   cam.x = CFG.world / 2; cam.y = CFG.world / 2;
   initField();
+  initTerrain();
   sig.fill(0);
   mem.fill(0);
   // 生命中心周围先给一团营养
-  addNutrient(CFG.world / 2, CFG.world / 2, 0.55, 6);
+  addNutrient(CFG.world / 2 + CFG.islandR + 150, CFG.world / 2, 0.55, 6);
   document.getElementById('log').innerHTML = '';
   spawnPrimordial(false);
   log('第一个生命睁开了眼');
@@ -1681,6 +1862,8 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'f' || e.key === 'F') follow = !follow;
   else if (e.key === 'r' || e.key === 'R') reset();
   else if (e.key === 'b' || e.key === 'B') releasePredator();
+  else if (e.key === 'l' || e.key === 'L') releaseSettler();
+  else if (e.key === 'c' || e.key === 'C') releaseMulti();
   else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
   else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
@@ -1751,6 +1934,9 @@ window.__LIFE__ = {
     };
   },
   predator: releasePredator,
+  settler: releaseSettler,
+  multi: releaseMulti,
+  landers: () => cells.filter(c => onLand(c.x, c.y)).length,
   inspect(i = 0) { const c = cells[Math.max(0, Math.min(cells.length - 1, i))]; openInspector(c || null); return c ? c.id : null; },
   scariest() {
     let best = 0, bi = 0;
@@ -1759,6 +1945,7 @@ window.__LIFE__ = {
     return { i: bi, fear: +best.toFixed(3) };
   },
   closeInspector,
+  camTo(x, y) { cam.x = x; cam.y = y; return [cam.x, cam.y]; },
   setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },
   // 不依赖 rAF 的推进：用于离线验证生态长跑（后台标签会被浏览器节流）
   advance(sec) {

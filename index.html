@@ -197,11 +197,12 @@ function addNutrient(x, y, amt, rad = 1) {
 /* ═══════════════════════════════════════════════════════════════
    2 · 基因组：160 字节 → 一个身体 + 一个脑
    ═══════════════════════════════════════════════════════════════ */
-/* 36 路输入：8 方向 × (营养 / 同类 / 警报素 / 骸骨) + 能量 / 年龄 / 半径 / 邻居相对体积
+/* 44 路输入：8 方向 × (营养 / 同类 / 警报素 / 骸骨 / 继承来的恐惧) + 能量 / 年龄 / 半径 / 邻居相对体积
     3 路输出：横向、纵向、分泌 */
-const NIN = 36, NH = 8, NOUT = 3;
-const GLEN = 384;
-const TRAIT = 20;                 // 前 20 字节是性状
+const NIN = 44, NH = 10, NOUT = 3;
+const GLEN = 512;
+const TRAIT = 28;                 // 前 20 字节是性状，20~27 是继承来的「恐惧罗盘」
+const FEAR = 20;                  // 恐惧罗盘所在字节
 const BRAIN = TRAIT;              // 之后是神经权重
 const BRAIN_LEN = NH * NIN + NH + NOUT * NH + NOUT;
 const DIRS = 8;
@@ -242,7 +243,25 @@ class Genome {
       reach:   this.sl(17, 1.05, 1.78),    // 口腔能伸多远（相对自己+对方半径）
       signal:  this.sl(18, 0.0, 1.0),      // 分泌警报素的倾向
       warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
+      // ── 第四层：继承来的「恐惧罗盘」──
+      fearBase: this.fearVector(),
     };
+  }
+
+  /* 恐惧罗盘：8 个方向各一格，祖先怕什么方向，子代一出生就知道 */
+  fearVector() {
+    const v = new Float32Array(DIRS);
+    for (let d = 0; d < DIRS; d++) v[d] = this.b[FEAR + d] / 255;
+    return v;
+  }
+
+  /* 把这一生学到的东西写进基因组，交给孩子 */
+  writeFear(learned, keep = 0.78) {
+    for (let d = 0; d < DIRS; d++) {
+      const inherited = this.b[FEAR + d] / 255;
+      const v = clamp(inherited * (1 - keep) + learned[d] * keep + gauss() * 0.015, 0, 1);
+      this.b[FEAR + d] = clamp(Math.round(v * 255), 0, 255);
+    }
   }
 
   brain() {
@@ -277,9 +296,10 @@ class Genome {
     set(17, 0.35);           // reach
     set(18, 0.42);           // signal
     set(19, 0.25);           // warmth
+    for (let d = 0; d < DIRS; d++) set(FEAR + d, 0.5);   // 恐惧罗盘：出生时一片空白
 
     const { W1, B1, W2, B2 } = g.brain();
-    const NUT = 0, SIG = DIRS * 2, MEM = DIRS * 3;
+    const NUT = 0, SIG = DIRS * 2, MEM = DIRS * 3, FEARCH = DIRS * 4;
     // put(隐藏单元, 通道, dx, dy, 权重)：朝 (dx,dy) 方向的有向趋化
     const put = (h, ch, dx, dy, w) => {
       for (let d = 0; d < DIRS; d++) {
@@ -297,12 +317,15 @@ class Genome {
     put(3, MEM, -1, 0, 1.5); put(4, MEM, 0, -1, 1.5);
     // 单元 5/6：听见惨叫就撤
     put(5, SIG, -1, 0, 1.1); put(6, SIG, 0, -1, 1.1);
+    // 单元 8/9：背对祖先害怕的方向（继承来的直觉）
+    put(8, FEARCH, -1, 0, 1.2); put(9, FEARCH, 0, -1, 1.2);
 
     for (let i = 0; i < NOUT * NH; i++) W2[i] = 0;
     W2[0 * NH + 0] = 2.0; W2[1 * NH + 1] = 2.0;
     W2[0 * NH + 2] = 1.2; W2[1 * NH + 2] = 1.2;
     W2[0 * NH + 3] = 1.5; W2[1 * NH + 4] = 1.5;
     W2[0 * NH + 5] = 1.0; W2[1 * NH + 6] = 1.0;
+    W2[0 * NH + 8] = 1.1; W2[1 * NH + 9] = 1.1;
     W2[2 * NH + 0] = -1.6;                       // 默认闭嘴：不随便分泌
     for (let o = 0; o < NOUT; o++) B2[o] = 0;
 
@@ -400,6 +423,9 @@ class Cell {
     this.seed = rnd(0, 1000);
     this.alive = true;
     this.inp = new Float32Array(NIN);
+    // 恐惧罗盘：出生时继承祖先的方向，一辈子会被自己的经历改写
+    this.fear = new Float32Array(this.p.fearBase);
+    this.fearBase = new Float32Array(this.p.fearBase);
     this.hid = new Float32Array(NH);
     this.out = new Float32Array(NOUT);
     this.divideFlash = 0;
@@ -415,17 +441,18 @@ class Cell {
       const a = (d / DIRS) * TAU;
       const x = this.x + Math.cos(a) * p.sense;
       const y = this.y + Math.sin(a) * p.sense;
-      // 四个味道：能吃的、同类（可能是威胁）、警报、骸骨（这里死过人）
+      // 五个味道：能吃的、同类（可能是威胁）、警报、骸骨（这里死过人）、祖先怕的方向
       inp[d]                = sampleArr(field, x, y) * 2 - 1;
       inp[DIRS + d]         = clamp(sampleArr(bioField, x, y) * 0.85, 0, 1) * 2 - 1;
       inp[DIRS * 2 + d]     = clamp(sampleArr(sig, x, y) * 1.3, 0, 1) * 2 - 1;
       inp[DIRS * 3 + d]     = clamp(sampleArr(mem, x, y) * 1.15, 0, 1) * 2 - 1;
+      inp[DIRS * 4 + d]     = this.fear[d] * 2 - 1;
     }
-    inp[32] = clamp(this.energy / 90, 0, 1) * 2 - 1;
-    inp[33] = clamp(this.age / p.lifespan, 0, 1) * 2 - 1;
-    inp[34] = clamp(this.r / p.maxR, 0, 1) * 2 - 1;
+    inp[DIRS * 5] = clamp(this.energy / 90, 0, 1) * 2 - 1;
+    inp[DIRS * 5 + 1] = clamp(this.age / p.lifespan, 0, 1) * 2 - 1;
+    inp[DIRS * 5 + 2] = clamp(this.r / p.maxR, 0, 1) * 2 - 1;
     const nb = this.near;
-    inp[35] = nb ? clamp((this.r - nb.other.r) / 9, -1, 1) : 0;
+    inp[DIRS * 5 + 3] = nb ? clamp((this.r - nb.other.r) / 9, -1, 1) : 0;
   }
 
   think() {
@@ -495,6 +522,8 @@ class Cell {
           this.energy += dmg * CFG.biteGain;
           this.biteFlash = 1;
           o.hurt = 1;
+          // 被咬的那一方，会记住这一口是从哪个方向来的
+          o.fearAdd(Math.atan2(this.y - o.y, this.x - o.x), 0.05 * p.bite * dt * 60);
           addSig(o.x, o.y, 0.030, 1);            // 被咬了会喊
           if (o.energy <= 0.5) {
             o.die('prey');
@@ -512,6 +541,10 @@ class Cell {
     }
     this.biteFlash = Math.max(0, (this.biteFlash || 0) - dt * 4);
     this.hurt = Math.max(0, (this.hurt || 0) - dt * 2);
+
+    // 遗忘：这一生学到的恐惧会慢慢退回祖先留下的基线
+    const fade = 0.05 * dt;
+    for (let d = 0; d < DIRS; d++) this.fear[d] += (this.fearBase[d] - this.fear[d]) * fade;
 
     // 生长（用能量换取体积）
     if (this.energy > 50 && this.r < p.maxR) {
@@ -531,6 +564,15 @@ class Cell {
     }
   }
 
+  /* 往「恐惧罗盘」的某个方向加一笔：ang 是相对自己的方位角 */
+  fearAdd(ang, w) {
+    let a = (ang / TAU) * DIRS;
+    a = ((a % DIRS) + DIRS) % DIRS;
+    const i0 = a | 0, i1 = (i0 + 1) % DIRS, f = a - i0;
+    this.fear[i0] = Math.min(1, this.fear[i0] + w * (1 - f));
+    this.fear[i1] = Math.min(1, this.fear[i1] + w * f);
+  }
+
   divide() {
     const p = this.p;
     const childR = p.maxR * 0.62;
@@ -540,6 +582,7 @@ class Cell {
     this.divideFlash = 1;
 
     const gen = this.gen.child(p.mut);
+    gen.writeFear(this.fear);          // 这一辈子的经历，写进孩子的染色体
     const ang = rnd(0, TAU), d = childR * 1.4;
     const cx = (this.x + Math.cos(ang) * d + CFG.world) % CFG.world;
     const cy = (this.y + Math.sin(ang) * d + CFG.world) % CFG.world;
@@ -567,6 +610,17 @@ class Cell {
     addSig(this.x, this.y, 0.35 + this.r * 0.02, 2);   // 死亡会在这片水里留下记号
     // 骸骨层：被吃掉比老死沉得更深——猎场就是这样被记住的
     addMem(this.x, this.y, CFG.memGain * (cause === 'prey' ? 1.6 : 1.0) * (0.7 + this.r * 0.06), 2);
+    // 目击者学习：看见同伴死在这个方向，就把这个方向记进自己的恐惧罗盘
+    const R = 220, R2 = R * R;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      if (c === this || !c.alive) continue;
+      let dx = this.x - c.x, dy = this.y - c.y;
+      if (dx > CFG.world / 2) dx -= CFG.world; else if (dx < -CFG.world / 2) dx += CFG.world;
+      if (dy > CFG.world / 2) dy -= CFG.world; else if (dy < -CFG.world / 2) dy += CFG.world;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < R2) c.fearAdd(Math.atan2(dy, dx), 0.10 * (1 - Math.sqrt(d2) / R));
+    }
     puffs.push({ x: this.x, y: this.y, r: this.r, hue: this.hue, t: 0, prey: cause === 'prey' });
   }
 }
@@ -578,17 +632,17 @@ let births = 0, deaths = 0, pop = 0, maxGeneration = 0, simTime = 0;
 let paused = false, speed = 1, follow = false;
 let watchCell = null;
 let extinctionTimer = 0;
-let sawPredator = false, sawGround = false;
+let sawPredator = false, sawGround = false, sawCulture = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
 
 function log(msg) {
   events.unshift({ msg, t: simTime });
-  if (events.length > 6) events.pop();
+  if (events.length > 8) events.pop();
   const el = document.getElementById('log');
   el.innerHTML = events.map((e, i) =>
-    `<div style="opacity:${(1 - i * 0.16).toFixed(2)}">· ${e.msg}</div>`).join('');
+    `<div style="opacity:${(1 - i * 0.13).toFixed(2)}">· ${e.msg}</div>`).join('');
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -781,6 +835,21 @@ function step(dt) {
   if (!sawGround && memHot > 40) {
     sawGround = true;
     log('一片水域记住了死亡 · 猎场成形');
+  }
+
+  // 某条血脉把恐惧写进了染色体：文化第一次跨过死亡传了下去
+  if (!sawCulture) {
+    for (let i = 0; i < cells.length; i++) {
+      const f = cells[i].fearBase;
+      for (let d = 0; d < DIRS; d++) {
+        if (f[d] > 0.72) {
+          sawCulture = true;
+          log('一条血脉学会了害怕 · 恐惧写进了染色体');
+          break;
+        }
+      }
+      if (sawCulture) break;
+    }
   }
 }
 
@@ -1132,6 +1201,29 @@ function draw(t) {
     ctx.stroke();
     ctx.setLineDash([]);
   }
+
+  // 恐惧罗盘：八个方向上，这一生（含祖先）被吓到过多少
+  if (follow && watchCell) {
+    const px = cam.x + wrapD(watchCell.x - cam.x);
+    const py = cam.y + wrapD(watchCell.y - cam.y);
+    const base = watchCell.r * 2.2;
+    ctx.globalCompositeOperation = 'lighter';
+    for (let d = 0; d < DIRS; d++) {
+      const v = watchCell.fear[d];
+      const k = clamp((v - 0.5) / 0.32, -1, 1);      // 0.5 = 中性，0.82 = 满格
+      const a = (d / DIRS) * TAU;
+      ctx.strokeStyle = k > 0
+        ? `rgba(196,150,255,${0.20 + k * 0.55})`
+        : `rgba(120,190,255,${0.16 + (-k) * 0.30})`;
+      ctx.lineWidth = 0.5 + Math.abs(k) * 1.7;
+      ctx.beginPath();
+      ctx.moveTo(px + Math.cos(a) * base, py + Math.sin(a) * base);
+      ctx.lineTo(px + Math.cos(a) * (base + 3 + Math.max(0, k) * base * 2.2),
+                 py + Math.sin(a) * (base + 3 + Math.max(0, k) * base * 2.2));
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
   ctx.restore();
   const p4 = performance.now();
 
@@ -1212,6 +1304,16 @@ function updateHUD() {
   for (let i = 0; i < NCELL; i++) nutrient += field[i];
   let carn = 0;
   for (const c of cells) if (c.p.bite > 0.25) carn++;
+  // 全族的「恐惧罗盘」：平均每个方向被怕到什么程度，最怕的是哪个方向
+  let fSum = new Float32Array(DIRS), fMax = 0, fDir = 0;
+  for (const c of cells) {
+    for (let d = 0; d < DIRS; d++) {
+      fSum[d] += c.fearBase[d];
+      if (c.fearBase[d] > fMax) { fMax = c.fearBase[d]; fDir = d; }
+    }
+  }
+  const fAvg = pop ? (fSum.reduce((a, b) => a + b, 0) / (pop * DIRS)) : 0.5;
+  const DIRNAME = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
   const t = Math.floor(simTime);
   const carnPct = pop ? (carn / pop * 100) : 0;
 
@@ -1227,6 +1329,7 @@ function updateHUD() {
 <div><span class="k">死后被捕食</span>${deathBy.prey}</div>
 <div><span class="k">警报素</span>${(Math.min(1, sigMax) * 100).toFixed(0)}% <span style="opacity:.35">此刻最浓处</span></div>
 <div><span class="k">骸骨层</span><b style="color:#e0873a">${(memMean * 100).toFixed(1)}%</b> <span style="opacity:.4">最深处 ${(Math.min(1, memPeak) * 100).toFixed(0)}%</span></div>
+<div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
 <div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
 <div><span class="k">始祖基因</span><span style="opacity:.55">${seedHex}</span></div>
 `;
@@ -1282,6 +1385,7 @@ function reset() {
   deathBy.starve = 0; deathBy.age = 0;
   deathBy.prey = 0; sawPredator = false;
   sawGround = false;
+  sawCulture = false;
   hist.pop.length = 0; hist.gen.length = 0; hist.t = 0;
   uid = 1;
   cam.x = CFG.world / 2; cam.y = CFG.world / 2;
@@ -1365,6 +1469,26 @@ window.__LIFE__ = {
       avgBite: +(pop ? cells.reduce((s, c) => s + c.p.bite, 0) / pop : 0).toFixed(3),
       memMean: +memMean.toFixed(3), memPeak: +memPeak.toFixed(3),
       memHot,
+      fear: +this.culture().mean.toFixed(3),
+      fearTop: this.culture().top,
+    };
+  },
+  /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */
+  culture() {
+    const sum = new Float32Array(DIRS);
+    let top = 0, topDir = 0, topCell = null;
+    for (const c of cells) {
+      for (let d = 0; d < DIRS; d++) {
+        sum[d] += c.fearBase[d];
+        if (c.fearBase[d] > top) { top = c.fearBase[d]; topDir = d; topCell = c; }
+      }
+    }
+    const mean = pop ? sum.reduce((a, b) => a + b, 0) / (pop * DIRS) : 0.5;
+    const dirs = Array.from(sum, v => +(v / Math.max(1, pop)).toFixed(3));
+    return {
+      mean, top: +top.toFixed(3), topDir,
+      topGen: topCell ? topCell.generation : null,
+      dirs,
     };
   },
   predator: releasePredator,

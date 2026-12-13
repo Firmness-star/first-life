@@ -69,6 +69,7 @@
   #insp .hex span { opacity: .30; }
   #insp .hex span.t { color: #7fffdc; opacity: .95; }
   #insp .hex span.f { color: #c9a0ff; opacity: .95; }
+  #insp .hex span.d { color: #ffd76b; opacity: .95; }
   #insp .hex span.h { color: #ffd08a; opacity: .55; }
   #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
   #insp .x:hover { opacity: 1; }
@@ -281,6 +282,8 @@ class Genome {
       warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
       // ── 第四层：继承来的「恐惧罗盘」──
       fearBase: this.fearVector(),
+      // ── 第六层：怀疑。高的人不太信祖先，会亲自去核实 ──
+      doubt:   this.sl(13, 0.0, 1.0),
     };
   }
 
@@ -332,6 +335,7 @@ class Genome {
     set(17, 0.35);           // reach
     set(18, 0.42);           // signal
     set(19, 0.25);           // warmth
+    set(13, 0.15);           // doubt：先信祖先，偶尔也会有不信的
     for (let d = 0; d < DIRS; d++) set(FEAR + d, 0.5);   // 恐惧罗盘：出生时一片空白
 
     const { W1, B1, W2, B2 } = g.brain();
@@ -390,6 +394,7 @@ class Genome {
     set(16, 0.95);           // bite
     set(17, 0.88);           // reach
     set(19, 0.85);           // warmth
+    set(13, 0.55);           // doubt：猎手不太信祖先，猎场是自己找的
 
     const br = g.brain();
     const NUT = 0, BIO = DIRS, SIG = DIRS * 2, MEM = DIRS * 3;
@@ -462,6 +467,9 @@ class Cell {
     // 恐惧罗盘：出生时继承祖先的方向，一辈子会被自己的经历改写
     this.fear = new Float32Array(this.p.fearBase);
     this.fearBase = new Float32Array(this.p.fearBase);
+    // 怀疑：写在一号染色体上，但一辈子会被身边的人和亲身经历改写
+    this.doubt = this.p.doubt;
+    this.brokeMask = 0;
     this.hid = new Float32Array(NH);
     this.out = new Float32Array(NOUT);
     this.divideFlash = 0;
@@ -482,7 +490,8 @@ class Cell {
       inp[DIRS + d]         = clamp(sampleArr(bioField, x, y) * 0.85, 0, 1) * 2 - 1;
       inp[DIRS * 2 + d]     = clamp(sampleArr(sig, x, y) * 1.3, 0, 1) * 2 - 1;
       inp[DIRS * 3 + d]     = clamp(sampleArr(mem, x, y) * 1.15, 0, 1) * 2 - 1;
-      inp[DIRS * 4 + d]     = this.fear[d] * 2 - 1;
+      // 怀疑高的人，恐惧的号令会被削弱甚至反过来
+      inp[DIRS * 4 + d]     = (this.fear[d] * 2 - 1) * Math.max(0, 1 - 1.25 * this.doubt) * 3.2;
     }
     inp[DIRS * 5] = clamp(this.energy / 90, 0, 1) * 2 - 1;
     inp[DIRS * 5 + 1] = clamp(this.age / p.lifespan, 0, 1) * 2 - 1;
@@ -541,7 +550,8 @@ class Cell {
     this.energy += gain;
 
     // 代谢消耗
-    const base = (0.45 + this.r * 0.70 + p.bite * 0.45) / p.eff;
+    // 怀疑是有成本的：不肯听话的人要多走很多冤枉路
+    const base = (0.45 + this.r * 0.70 + p.bite * 0.45 + this.r * 0.12 * this.doubt) / p.eff;
     const move = (this.vx * this.vx + this.vy * this.vy) * 0.0035;
     this.energy -= (base + move) * dt;
     if (this.energy > 120) this.energy = 120;   // 能量溢出即散热
@@ -583,6 +593,31 @@ class Cell {
     if (near && near.dist < 42 && near.other.alive) {
       const o = near.other, k = 0.12 * dt;
       for (let d = 0; d < DIRS; d++) this.fear[d] += (o.fear[d] - this.fear[d]) * k;
+      // 怀疑也是会传染的：谁身边有个不信邪的，自己也会开始犯嘀咕
+      this.doubt += (o.doubt - this.doubt) * 0.14 * dt;
+    }
+
+    // 用身体去核实传说：朝着怕的方向游，脚下却没有骸骨 —— 那就是一条假传说
+    if (this.doubt > 0.12 && (this.vx * this.vx + this.vy * this.vy) > 9) {
+      if (sampleArr(mem, this.x, this.y) < 0.055) {
+        let a = (Math.atan2(this.vy, this.vx) / TAU) * DIRS;
+        a = ((a % DIRS) + DIRS) % DIRS;
+        const d0 = a | 0, d1 = (d0 + 1) % DIRS;
+        for (let q = 0; q < 2; q++) {
+          const d = q ? d1 : d0;
+          if (this.fear[d] > 0.54) {
+            const before = this.fear[d];
+            this.fear[d] -= 0.10 * this.doubt * dt;
+            if (!this.brokeMask) this.brokeMask = 0;
+            if (before > 0.54 && this.fear[d] <= 0.54 && !(this.brokeMask & (1 << d))) {
+              this.brokeMask |= 1 << d;
+              this.broke = (this.broke || 0) + 1;
+              legendsBroken++;
+              this.doubt = Math.min(1, this.doubt + 0.05);   // 亲眼核实过一次，就更信自己
+            }
+          }
+        }
+      }
     }
 
     // 遗忘：这一生学到的恐惧会慢慢退回祖先留下的基线
@@ -625,7 +660,10 @@ class Cell {
     this.divideFlash = 1;
 
     const gen = this.gen.child(p.mut);
-    gen.writeFear(this.fear);          // 这一辈子的经历，写进孩子的染色体
+    // 这一辈子的经历写进孩子的染色体；怀疑越深的人，传下去的传说越淡
+    gen.writeFear(this.fear, 0.78 * (1 - 0.55 * this.doubt));
+    // 怀疑自己也写回染色体（拉马克式：这一辈子的态度会稍微改变下一代）
+    gen.b[13] = clamp(Math.round((this.doubt * 0.72 + this.p.doubt * 0.28) * 255), 0, 255);
     const ang = rnd(0, TAU), d = childR * 1.4;
     const cx = (this.x + Math.cos(ang) * d + CFG.world) % CFG.world;
     const cy = (this.y + Math.sin(ang) * d + CFG.world) % CFG.world;
@@ -683,6 +721,7 @@ let watchCell = null;
 let extinctionTimer = 0;
 let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
 let legendMatch = 100;
+let legendsBroken = 0, sawDoubt = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -906,6 +945,12 @@ function step(dt) {
   if (!sawStale && sawCulture && pop > 20 && legendMatch < 68) {
     sawStale = true;
     log('传说开始失真 · 祖先怕的方向早就不死人了');
+  }
+
+  // 第一个不信祖先的人活着走完了那条路
+  if (!sawDoubt && legendsBroken > 0) {
+    sawDoubt = true;
+    log('有生命走进了传说里的死地 · 那里什么也没有');
   }
 }
 
@@ -1399,7 +1444,7 @@ function renderInspector() {
 
   let hex = '';
   for (let i = 0; i < GLEN; i++) {
-    const cls = i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
+    const cls = i === 13 ? 'd' : i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
     hex += byteSpan(c.gen.b[i], cls);
     if ((i + 1) % 16 === 0) hex += '<br>';
   }
@@ -1417,6 +1462,7 @@ function renderInspector() {
 <div class="row"><i>咬合力</i><span style="color:${p.bite > 0.25 ? '#ffb066' : '#7fffdc'}">${p.bite.toFixed(3)}</span></div>
 <div class="row"><i>分泌</i><span>${p.signal.toFixed(2)}</span></div>
 <div class="row"><i>突变率</i><span>${p.mut.toFixed(3)}</span></div>
+<div class="row"><i>怀疑</i><span style="color:#ffd76b">${(c.doubt * 100).toFixed(0)}%${c.broke ? ` · 亲手破除 ${c.broke} 条传说` : ''}</span></div>
 <div class="sec">
   <div class="t">恐惧罗盘 · 这一生 / 祖先</div>
   <div class="cmp">${bars}</div>
@@ -1425,7 +1471,7 @@ function renderInspector() {
 <div class="sec">
   <div class="t">染色体 · ${GLEN} 字节</div>
   <div class="hex">${hex}</div>
-  <div class="note">绿色 = 性状，紫色 = 继承来的恐惧，其余 = 44→10→3 的神经网络权重</div>
+  <div class="note">绿色 = 性状，紫色 = 继承来的恐惧，黄色 = 怀疑，其余 = 44→10→3 的神经网络权重</div>
 </div>`;
   const x = document.getElementById('inspx');
   if (x) x.addEventListener('click', closeInspector);
@@ -1448,6 +1494,10 @@ function updateHUD() {
     }
   }
   const fAvg = pop ? (fSum.reduce((a, b) => a + b, 0) / (pop * DIRS)) : 0.5;
+  // 怀疑：有多少人不信祖先，愿意亲自去核实
+  let dSum = 0, dTop = 0;
+  for (const c of cells) { dSum += c.doubt; if (c.doubt > dTop) dTop = c.doubt; }
+  const dAvg = pop ? dSum / pop : 0;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -1486,6 +1536,7 @@ function updateHUD() {
 <div><span class="k">骸骨层</span><b style="color:#e0873a">${(memMean * 100).toFixed(1)}%</b> <span style="opacity:.4">最深处 ${(Math.min(1, memPeak) * 100).toFixed(0)}%</span></div>
 <div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
 <div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
+<div><span class="k">怀疑</span><b style="color:#ffd76b">${(dAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最高 ${(dTop * 100).toFixed(0)}% · 已破除 ${legendsBroken} 条传说</span></div>
 <div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
 <div><span class="k">始祖基因</span><span style="opacity:.55">${seedHex}</span></div>
 `;
@@ -1543,6 +1594,7 @@ function reset() {
   sawGround = false;
   sawCulture = false;
   sawStale = false;
+  legendsBroken = 0; sawDoubt = false;
   closeInspector();
   hist.pop.length = 0; hist.gen.length = 0; hist.t = 0;
   uid = 1;
@@ -1637,6 +1689,10 @@ window.__LIFE__ = {
       memHot,
       fear: +this.culture().mean.toFixed(3),
       fearTop: this.culture().top,
+      doubt: +(pop ? cells.reduce((s, c) => s + c.doubt, 0) / pop : 0).toFixed(3),
+      doubtTop: +(pop ? cells.reduce((s, c) => Math.max(s, c.doubt), 0) : 0).toFixed(3),
+      legendsBroken,
+      legendMatch,
     };
   },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */

@@ -1,0 +1,1400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>第一生命 · PRIMORDIAL ONE</title>
+<style>
+  :root { --ink: #cfe6e2; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: #03060a; overflow: hidden;
+    font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Noto Sans SC", monospace;
+    color: var(--ink); -webkit-font-smoothing: antialiased;
+  }
+  canvas { display: block; position: fixed; inset: 0; }
+  #vig { position: fixed; inset: 0; pointer-events: none;
+         background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 32%, rgba(0,0,0,.42) 70%, rgba(0,0,0,.82) 100%); }
+  .hud { position: fixed; pointer-events: none; font-size: 11px; letter-spacing: .09em;
+         text-transform: uppercase; opacity: .88; text-shadow: 0 0 14px rgba(0,0,0,.95); }
+  #stats { top: 18px; left: 20px; line-height: 1.9; }
+  #stats .k { opacity: .42; margin-right: 8px; }
+  #stats b { font-weight: 600; font-size: 14px; color: #eafff9; letter-spacing: .05em; }
+  #stats .hi { color: #7fffdc; }
+  #log { bottom: 18px; left: 20px; line-height: 1.75; opacity: .62; max-width: 48ch;
+         font-size: 10px; letter-spacing: .06em; }
+  #log div { opacity: 0; animation: fadein .8s ease forwards; }
+  #hint { bottom: 18px; right: 20px; text-align: right; opacity: .34; line-height: 1.8; font-size: 10px; }
+  #title { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+           animation: titleFade 8.5s ease forwards; }
+  #title .in { text-align: center; }
+  #title h1 { margin: 0; font-size: clamp(34px, 7vw, 78px); font-weight: 200; letter-spacing: .34em;
+              color: #eafff9; text-shadow: 0 0 60px rgba(90,255,220,.35); }
+  #title p  { margin: 20px 0 0; font-size: 10px; letter-spacing: .42em; opacity: .5; text-transform: uppercase; }
+  @keyframes titleFade {
+    0%   { opacity: 0; }
+    12%  { opacity: 1; }
+    62%  { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  @keyframes fadein { to { opacity: 1; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vig"></div>
+
+<div class="hud" id="stats"></div>
+<div class="hud" id="log"></div>
+<div class="hud" id="hint">点击 投放营养 · B 放入猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 时间流速</div>
+<div id="title">
+  <div class="in">
+    <h1>第一生命</h1>
+    <p>primordial one &nbsp;·&nbsp; 160 bytes of genome</p>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ═══════════════════════════════════════════════════════════════
+   0 · 基础
+   ═══════════════════════════════════════════════════════════════ */
+const TAU = Math.PI * 2;
+const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+function gauss() {
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   1 · 世界参数
+   ═══════════════════════════════════════════════════════════════ */
+const CFG = {
+  world:   1800,     // 世界边长（环形拓扑）
+  grid:    108,      // 营养场分辨率
+  regen:   0.010,    // 每秒基础再生（真正养活生命的是营养潮）
+  diffuse: 0.012,    // 扩散强度 / 帧
+  bloom:   0.20,     // 营养潮概率 / 秒
+  energyPerNutrient: 30,
+  maxPop:  500,
+  biteDmg: 38,       // 咬合基础伤害 / 秒
+  biteGain: 0.70,    // 咬下来的东西能转化多少成自己的能量（消化是要赔本的）
+  sigDecay: 0.55,    // 警报素每秒衰减
+  sigDiffuse: 0.03,  // 警报素扩散 / 帧
+  memDecay: 0.010,   // 骸骨层每秒衰减（比警报素慢两个数量级）
+  memDiffuse: 0.002, // 骸骨层扩散 / 帧
+  memGain: 0.62,     // 一次死亡往水里沉多少
+};
+
+const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
+const NCELL = GW * GH;
+const field = new Float32Array(NCELL);
+const fieldTmp = new Float32Array(NCELL);
+/* 第二张场：警报素（谁死了、谁被咬了，都会在这里留下痕迹） */
+const sig = new Float32Array(NCELL);
+const sigTmp = new Float32Array(NCELL);
+/* 第三张场：生命密度（每步重建，用来让个体「闻」到同类） */
+const bioField = new Float32Array(NCELL);
+/* 第四张场：骸骨层（谁在这里死过——比警报素慢得多，是海自己的记忆） */
+const mem = new Float32Array(NCELL);
+const memTmp = new Float32Array(NCELL);
+let memPeak = 0, memMean = 0, memHot = 0, sigMax = 0;
+
+/* 分形噪声种子（营养分布） */
+function valueNoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const h = (a, b) => {
+    let n = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(s, 1274126177);
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function initField() {
+  const s = (Math.random() * 1e6) | 0;
+  for (let y = 0; y < GH; y++) {
+    for (let x = 0; x < GW; x++) {
+      let n = 0, amp = 0.55, f = 0.055;
+      for (let o = 0; o < 4; o++) { n += valueNoise(x * f, y * f, s + o * 91) * amp; amp *= 0.52; f *= 2.2; }
+      field[y * GW + x] = clamp(n * 0.95, 0, 1);
+    }
+  }
+}
+function sampleField(x, y) {
+  let gx = (x / GS) % GW; if (gx < 0) gx += GW;
+  let gy = (y / GS) % GH; if (gy < 0) gy += GH;
+  const x0 = gx | 0, y0 = gy | 0;
+  const x1 = (x0 + 1) % GW, y1 = (y0 + 1) % GH;
+  const tx = gx - x0, ty = gy - y0;
+  const a = field[y0 * GW + x0], b = field[y0 * GW + x1];
+  const c = field[y1 * GW + x0], d = field[y1 * GW + x1];
+  return lerp(lerp(a, b, tx), lerp(c, d, tx), ty);
+}
+/* 通用双线性采样：营养场、警报素场、生命密度场共用 */
+function sampleArr(arr, x, y) {
+  let gx = (x / GS) % GW; if (gx < 0) gx += GW;
+  let gy = (y / GS) % GH; if (gy < 0) gy += GH;
+  const x0 = gx | 0, y0 = gy | 0;
+  const x1 = (x0 + 1) % GW, y1 = (y0 + 1) % GH;
+  const tx = gx - x0, ty = gy - y0;
+  const a = arr[y0 * GW + x0], b = arr[y0 * GW + x1];
+  const c = arr[y1 * GW + x0], d = arr[y1 * GW + x1];
+  return lerp(lerp(a, b, tx), lerp(c, d, tx), ty);
+}
+
+function addSig(x, y, amt, rad = 1) {
+  rad = Math.max(1, Math.round(rad));
+  const cx = ((x / GS) | 0), cy = ((y / GS) | 0);
+  for (let j = -rad; j <= rad; j++) {
+    for (let i = -rad; i <= rad; i++) {
+      const d2 = (i * i + j * j) / (rad * rad + 0.001);
+      if (d2 > 1) continue;
+      const ix = ((cx + i) % GW + GW) % GW, iy = ((cy + j) % GH + GH) % GH;
+      const idx = iy * GW + ix;
+      sig[idx] = Math.min(1.4, sig[idx] + amt * (1 - d2));
+    }
+  }
+}
+
+/* 骸骨层：死亡的重量会沉下去，很久都不散 */
+function addMem(x, y, amt, rad = 1) {
+  rad = Math.max(1, Math.round(rad));
+  const cx = ((x / GS) | 0), cy = ((y / GS) | 0);
+  for (let j = -rad; j <= rad; j++) {
+    for (let i = -rad; i <= rad; i++) {
+      const d2 = (i * i + j * j) / (rad * rad + 0.001);
+      if (d2 > 1) continue;
+      const ix = ((cx + i) % GW + GW) % GW, iy = ((cy + j) % GH + GH) % GH;
+      const idx = iy * GW + ix;
+      mem[idx] = Math.min(1, mem[idx] + amt * (1 - d2) * (1 - mem[idx] * 0.25));
+    }
+  }
+}
+
+function addNutrient(x, y, amt, rad = 1) {
+  rad = Math.max(1, Math.round(rad));
+  const cx = (x / GS) | 0, cy = (y / GS) | 0;
+  for (let j = -rad; j <= rad; j++) {
+    for (let i = -rad; i <= rad; i++) {
+      const d2 = (i * i + j * j) / (rad * rad + 0.001);
+      if (d2 > 1) continue;
+      const ix = ((cx + i) % GW + GW) % GW, iy = ((cy + j) % GH + GH) % GH;
+      const idx = iy * GW + ix;
+      field[idx] = Math.min(1.2, field[idx] + amt * (1 - d2));
+    }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   2 · 基因组：160 字节 → 一个身体 + 一个脑
+   ═══════════════════════════════════════════════════════════════ */
+/* 36 路输入：8 方向 × (营养 / 同类 / 警报素 / 骸骨) + 能量 / 年龄 / 半径 / 邻居相对体积
+    3 路输出：横向、纵向、分泌 */
+const NIN = 36, NH = 8, NOUT = 3;
+const GLEN = 384;
+const TRAIT = 20;                 // 前 20 字节是性状
+const BRAIN = TRAIT;              // 之后是神经权重
+const BRAIN_LEN = NH * NIN + NH + NOUT * NH + NOUT;
+const DIRS = 8;
+
+class Genome {
+  constructor(bytes) { this.b = bytes; }
+  static random() {
+    const b = new Uint8Array(GLEN);
+    for (let i = 0; i < GLEN; i++) b[i] = (Math.random() * 256) | 0;
+    return new Genome(b);
+  }
+  g(i) { return this.b[i] / 255; }
+  s(i) { return this.g(i) * 2 - 1; }
+  sl(i, a, b) { return lerp(a, b, this.g(i)); }
+  hex(n = 6) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < GLEN; i++) { h ^= this.b[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return h.toString(16).padStart(8, '0').slice(0, n).toUpperCase();
+  }
+
+  pheno() {
+    return {
+      birthR:  this.sl(0, 1.9, 3.3),
+      maxR:    this.sl(1, 6.2, 13.5),
+      speed:   this.sl(2, 0.22, 1.0),
+      sense:   this.sl(3, 45, 190),
+      eat:     this.sl(4, 0.55, 1.85),
+      eff:     this.sl(5, 0.62, 1.42),
+      lifespan: this.sl(6, 620, 2400),
+      hue:     this.g(7) * 360,
+      lobes:   4 + Math.floor(this.g(8) * 6),
+      wobble:  this.sl(9, 0.5, 2.4),
+      membrane: this.sl(10, 0.05, 0.19),
+      mut:     this.sl(11, 0.008, 0.055),
+      glow:    this.sl(12, 0.4, 1.0),
+      // ── 第二层：吃肉与说话 ──
+      bite:    this.sl(16, 0.0, 1.0),      // 咬合力：0 = 只会吃藻，1 = 专吃同类
+      reach:   this.sl(17, 1.05, 1.78),    // 口腔能伸多远（相对自己+对方半径）
+      signal:  this.sl(18, 0.0, 1.0),      // 分泌警报素的倾向
+      warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
+    };
+  }
+
+  brain() {
+    const W1 = new Float32Array(NH * NIN), B1 = new Float32Array(NH);
+    const W2 = new Float32Array(NOUT * NH), B2 = new Float32Array(NOUT);
+    let k = BRAIN;
+    for (let i = 0; i < NH * NIN; i++) W1[i] = this.s(k++ % GLEN) * 2.3;
+    for (let i = 0; i < NH; i++) B1[i] = this.s(k++ % GLEN) * 1.1;
+    for (let i = 0; i < NOUT * NH; i++) W2[i] = this.s(k++ % GLEN) * 2.0;
+    for (let i = 0; i < NOUT; i++) B2[i] = this.s(k++ % GLEN) * 0.6;
+    return { W1, B1, W2, B2 };
+  }
+
+  /* 让第一个生命天生懂得「朝有营养的方向游」——把趋化性写进它的第一条染色体 */
+  static seeded() {
+    const g = Genome.random();
+    const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
+    set(0, 0.45);            // birthR
+    set(1, 0.52);            // maxR
+    set(2, 0.58);            // speed
+    set(3, 0.42);            // sense
+    set(4, 0.60);            // eat
+    set(5, 0.72);            // eff
+    set(6, 0.62);            // lifespan
+    set(7, 0.44);            // hue → 青绿
+    set(8, 0.30);            // lobes
+    set(9, 0.42);            // wobble
+    set(10, 0.38);           // membrane
+    set(11, 0.09);           // mut
+    set(12, 0.82);           // glow
+    set(16, 0.01);           // bite：第一只只会吃藻，吃肉要靠自己变异出来
+    set(17, 0.35);           // reach
+    set(18, 0.42);           // signal
+    set(19, 0.25);           // warmth
+
+    const { W1, B1, W2, B2 } = g.brain();
+    const NUT = 0, SIG = DIRS * 2, MEM = DIRS * 3;
+    // put(隐藏单元, 通道, dx, dy, 权重)：朝 (dx,dy) 方向的有向趋化
+    const put = (h, ch, dx, dy, w) => {
+      for (let d = 0; d < DIRS; d++) {
+        const a = (d / DIRS) * TAU;
+        W1[h * NIN + ch + d] += (Math.cos(a) * dx + Math.sin(a) * dy) * w;
+      }
+    };
+    for (let h = 0; h < NH; h++) {
+      B1[h] = 0;
+      for (let i = 0; i < NIN; i++) W1[h * NIN + i] *= 0.10;
+    }
+    // 单元 0/1/2：朝营养游
+    put(0, NUT, 1, 0, 1.9); put(1, NUT, 0, 1, 1.9); put(2, NUT, 0.7, 0.7, 1.7);
+    // 单元 3/4：绕开死过东西的地方（负号 = 背对着它走）
+    put(3, MEM, -1, 0, 1.5); put(4, MEM, 0, -1, 1.5);
+    // 单元 5/6：听见惨叫就撤
+    put(5, SIG, -1, 0, 1.1); put(6, SIG, 0, -1, 1.1);
+
+    for (let i = 0; i < NOUT * NH; i++) W2[i] = 0;
+    W2[0 * NH + 0] = 2.0; W2[1 * NH + 1] = 2.0;
+    W2[0 * NH + 2] = 1.2; W2[1 * NH + 2] = 1.2;
+    W2[0 * NH + 3] = 1.5; W2[1 * NH + 4] = 1.5;
+    W2[0 * NH + 5] = 1.0; W2[1 * NH + 6] = 1.0;
+    W2[2 * NH + 0] = -1.6;                       // 默认闭嘴：不随便分泌
+    for (let o = 0; o < NOUT; o++) B2[o] = 0;
+
+    return Genome.writeBrain(g, { W1, B1, W2, B2 });
+  }
+
+  /* 把一副脑写回基因组（与 brain() 的读取方式对称） */
+  static writeBrain(g, br) {
+    let k = BRAIN;
+    const put = v => { g.b[k++ % GLEN] = clamp(Math.round((v / 2.3) * 127 + 128), 0, 255); };
+    for (let i = 0; i < NH * NIN; i++) put(br.W1[i]);
+    for (let i = 0; i < NH; i++) put(br.B1[i] / 1.1 * 0.5 * 2.3);
+    for (let i = 0; i < NOUT * NH; i++) put(br.W2[i] / 2.0 * 1.15);
+    for (let i = 0; i < NOUT; i++) put(br.B2[i]);
+    return g;
+  }
+
+  /* 猎手：趋化性从「营养通道」挪到「同类通道」——它闻到的是活的猎物 */
+  static hunter() {
+    const g = Genome.seeded();
+    const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
+    set(1, 0.95);            // maxR：比猎物大
+    set(2, 0.80);            // speed：追得上
+    set(3, 0.70);            // sense：看得远
+    set(5, 0.85);            // eff
+    set(16, 0.95);           // bite
+    set(17, 0.88);           // reach
+    set(19, 0.85);           // warmth
+
+    const br = g.brain();
+    const NUT = 0, BIO = DIRS, SIG = DIRS * 2, MEM = DIRS * 3;
+    const put = (h, ch, dx, dy, w) => {
+      for (let d = 0; d < DIRS; d++) {
+        const a = (d / DIRS) * TAU;
+        br.W1[h * NIN + ch + d] += (Math.cos(a) * dx + Math.sin(a) * dy) * w;
+      }
+    };
+    for (let h = 0; h < NH; h++) {
+      br.B1[h] = 0;
+      for (let i = 0; i < NIN; i++) br.W1[h * NIN + i] *= 0.10;
+    }
+    // 单元 0/1/2：嗅到同类就扑过去（幼体还留了一半鼻子闻营养）
+    put(0, BIO, 1, 0, 2.4); put(1, BIO, 0, 1, 2.4); put(2, BIO, 0.7, 0.7, 2.0);
+    put(0, NUT, 1, 0, 0.85); put(1, NUT, 0, 1, 0.85); put(2, NUT, 0.7, 0.7, 0.7);
+    // 单元 3/4：记得猎场——往死得多的地方游
+    put(3, MEM, 1, 0, 1.2); put(4, MEM, 0, 1, 1.2);
+    // 单元 5/6：听见惨叫就冲过去
+    put(5, SIG, 1, 0, 0.9); put(6, SIG, 0, 1, 0.9);
+
+    for (let i = 0; i < NOUT * NH; i++) br.W2[i] = 0;
+    br.W2[0 * NH + 0] = 2.2; br.W2[1 * NH + 1] = 2.2;
+    br.W2[0 * NH + 2] = 1.4; br.W2[1 * NH + 2] = 1.4;
+    br.W2[0 * NH + 3] = 1.2; br.W2[1 * NH + 4] = 1.2;
+    br.W2[0 * NH + 5] = 0.9; br.W2[1 * NH + 6] = 0.9;
+    for (let o = 0; o < NOUT; o++) br.B2[o] = 0;
+    return Genome.writeBrain(g, br);
+  }
+
+  child(rate) {
+    const b = new Uint8Array(GLEN);
+    const r = rate ?? this.pheno().mut;
+    for (let i = 0; i < GLEN; i++) {
+      let v = this.b[i];
+      if (Math.random() < r) {
+        const mag = Math.max(1, Math.round(Math.abs(gauss()) * 11 * (Math.random() < 0.03 ? 5 : 1)));
+        v += gauss() < 0 ? -mag : mag;
+      }
+      b[i] = ((v % 256) + 256) % 256;
+    }
+    return new Genome(b);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   3 · 生命
+   ═══════════════════════════════════════════════════════════════ */
+let uid = 1;
+
+class Cell {
+  constructor(gen, x, y, r, energy, generation, parentHue) {
+    this.id = uid++;
+    this.gen = gen;
+    this.p = gen.pheno();
+    this.brain = gen.brain();
+    this.x = x; this.y = y;
+    this.vx = 0; this.vy = 0;
+    this.r = r;
+    this.energy = energy;
+    this.age = 0;
+    this.generation = generation;
+    this.hue = parentHue == null
+      ? this.p.hue
+      : lerp(parentHue, this.p.hue, 0.35);
+    if (Math.random() < 0.08) this.hue = (this.hue + rnd(-30, 30) + 360) % 360;
+    this.seed = rnd(0, 1000);
+    this.alive = true;
+    this.inp = new Float32Array(NIN);
+    this.hid = new Float32Array(NH);
+    this.out = new Float32Array(NOUT);
+    this.divideFlash = 0;
+    this.biteFlash = 0;
+    this.hurt = 0;
+    this.near = null;
+    this.eaten = 0;
+  }
+
+  sense() {
+    const p = this.p, inp = this.inp;
+    for (let d = 0; d < DIRS; d++) {
+      const a = (d / DIRS) * TAU;
+      const x = this.x + Math.cos(a) * p.sense;
+      const y = this.y + Math.sin(a) * p.sense;
+      // 四个味道：能吃的、同类（可能是威胁）、警报、骸骨（这里死过人）
+      inp[d]                = sampleArr(field, x, y) * 2 - 1;
+      inp[DIRS + d]         = clamp(sampleArr(bioField, x, y) * 0.85, 0, 1) * 2 - 1;
+      inp[DIRS * 2 + d]     = clamp(sampleArr(sig, x, y) * 1.3, 0, 1) * 2 - 1;
+      inp[DIRS * 3 + d]     = clamp(sampleArr(mem, x, y) * 1.15, 0, 1) * 2 - 1;
+    }
+    inp[32] = clamp(this.energy / 90, 0, 1) * 2 - 1;
+    inp[33] = clamp(this.age / p.lifespan, 0, 1) * 2 - 1;
+    inp[34] = clamp(this.r / p.maxR, 0, 1) * 2 - 1;
+    const nb = this.near;
+    inp[35] = nb ? clamp((this.r - nb.other.r) / 9, -1, 1) : 0;
+  }
+
+  think() {
+    const { W1, B1, W2, B2 } = this.brain, inp = this.inp;
+    for (let h = 0; h < NH; h++) {
+      let s = B1[h];
+      const off = h * NIN;
+      for (let i = 0; i < NIN; i++) s += W1[off + i] * inp[i];
+      this.hid[h] = Math.tanh(s);
+    }
+    for (let o = 0; o < NOUT; o++) {
+      let s = B2[o];
+      const off = o * NH;
+      for (let h = 0; h < NH; h++) s += W2[off + h] * this.hid[h];
+      this.out[o] = Math.tanh(s);
+    }
+  }
+
+  update(dt) {
+    const p = this.p;
+    this.age += dt;
+    this.divideFlash = Math.max(0, this.divideFlash - dt * 3);
+
+    this.sense();
+    this.think();
+
+    // 运动
+    const tvx = this.out[0] * p.speed * 62;
+    const tvy = this.out[1] * p.speed * 62;
+    const ease = 1 - Math.pow(0.02, dt);
+    this.vx = lerp(this.vx, tvx, ease);
+    this.vy = lerp(this.vy, tvy, ease);
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    // 洋流：大尺度环流，把生命慢慢带走
+    const k = (TAU / CFG.world) * 2;
+    this.x += Math.sin(this.y * k) * 16 * dt;
+    this.y += Math.cos(this.x * k) * 16 * dt;
+    if (this.x < 0) this.x += CFG.world; else if (this.x >= CFG.world) this.x -= CFG.world;
+    if (this.y < 0) this.y += CFG.world; else if (this.y >= CFG.world) this.y -= CFG.world;
+
+    // 进食
+    const gx = (this.x / GS) | 0, gy = (this.y / GS) | 0;
+    const idx = (((gy % GH) + GH) % GH) * GW + (((gx % GW) + GW) % GW);
+    const local = field[idx];
+    const take = Math.min(local, local * p.eat * 1.15 * dt);
+    field[idx] -= take;
+    this.eaten += take;
+    const gain = take * CFG.energyPerNutrient * p.eff;
+    this.energy += gain;
+
+    // 代谢消耗
+    const base = (0.45 + this.r * 0.70 + p.bite * 0.45) / p.eff;
+    const move = (this.vx * this.vx + this.vy * this.vy) * 0.0035;
+    this.energy -= (base + move) * dt;
+    if (this.energy > 120) this.energy = 120;   // 能量溢出即散热
+
+    // ── 咬：只有比别人大、比别人狠，才咬得动 ──
+    if (p.bite > 0.06) {
+      const nb = this.near;
+      if (nb && nb.other.alive) {
+        const o = nb.other;
+        const reach = (this.r + o.r) * p.reach;
+        if (nb.dist < reach && this.r > o.r * 1.08) {
+          const dmg = Math.min(o.energy, CFG.biteDmg * p.bite * Math.max(0.6, this.r / Math.max(1.6, o.r)) * dt);
+          o.energy -= dmg;
+          this.energy += dmg * CFG.biteGain;
+          this.biteFlash = 1;
+          o.hurt = 1;
+          addSig(o.x, o.y, 0.030, 1);            // 被咬了会喊
+          if (o.energy <= 0.5) {
+            o.die('prey');
+            this.energy += 12 + o.energy * 0.30 + o.r * 2;   // 连尸体一起吃掉
+          }
+        }
+      }
+    }
+
+    // ── 分泌：把自己的位置写进警报素里 ──
+    const emit = Math.max(0, this.out[2]) * p.signal;
+    if (emit > 0.02) {
+      addSig(this.x, this.y, emit * dt * 1.3, 1);
+      this.energy -= emit * dt * 0.5;
+    }
+    this.biteFlash = Math.max(0, (this.biteFlash || 0) - dt * 4);
+    this.hurt = Math.max(0, (this.hurt || 0) - dt * 2);
+
+    // 生长（用能量换取体积）
+    if (this.energy > 50 && this.r < p.maxR) {
+      const grow = Math.min(2.4 * dt, p.maxR - this.r);
+      this.r += grow;
+      this.energy -= 30 * dt;
+    }
+
+    // 繁殖
+    if (this.r >= p.maxR - 0.02 && this.energy > 40 && cells.length + newborns.length < CFG.maxPop) {
+      this.divide();
+    }
+
+    // 死亡
+    if (this.energy <= 0 || this.age > p.lifespan * (0.75 + Math.random() * 0.5) || this.r < 1.1) {
+      this.die();
+    }
+  }
+
+  divide() {
+    const p = this.p;
+    const childR = p.maxR * 0.62;
+    this.r = childR;
+    const half = this.energy * 0.46;
+    this.energy -= half;
+    this.divideFlash = 1;
+
+    const gen = this.gen.child(p.mut);
+    const ang = rnd(0, TAU), d = childR * 1.4;
+    const cx = (this.x + Math.cos(ang) * d + CFG.world) % CFG.world;
+    const cy = (this.y + Math.sin(ang) * d + CFG.world) % CFG.world;
+    const child = new Cell(gen, cx, cy, childR, half, this.generation + 1, this.hue);
+    child.vx = Math.cos(ang) * 26;
+    child.vy = Math.sin(ang) * 26;
+    child.divideFlash = 0.7;
+    newborns.push(child);
+    births++;
+    if (child.generation > maxGeneration) {
+      maxGeneration = child.generation;
+      if (child.generation > 0) log(`第 ${child.generation} 代 · ${child.gen.hex(4)}`);
+    }
+  }
+
+  die(cause) {
+    if (!this.alive) return;
+    this.alive = false;
+    deaths++;
+    if (cause === 'prey') deathBy.prey++;
+    else if (this.energy <= 0) deathBy.starve++;
+    else deathBy.age++;
+    const amt = clamp(0.12 + this.r * 0.055 + this.energy / 400, 0.05, 0.9);
+    addNutrient(this.x, this.y, amt, 1);
+    addSig(this.x, this.y, 0.35 + this.r * 0.02, 2);   // 死亡会在这片水里留下记号
+    // 骸骨层：被吃掉比老死沉得更深——猎场就是这样被记住的
+    addMem(this.x, this.y, CFG.memGain * (cause === 'prey' ? 1.6 : 1.0) * (0.7 + this.r * 0.06), 2);
+    puffs.push({ x: this.x, y: this.y, r: this.r, hue: this.hue, t: 0, prey: cause === 'prey' });
+  }
+}
+
+let cells = [];
+let newborns = [];
+let puffs = [];
+let births = 0, deaths = 0, pop = 0, maxGeneration = 0, simTime = 0;
+let paused = false, speed = 1, follow = false;
+let watchCell = null;
+let extinctionTimer = 0;
+let sawPredator = false, sawGround = false;
+let events = [];
+const hist = { t: 0, pop: [], gen: [] };
+const deathBy = { starve: 0, age: 0, prey: 0 };
+
+function log(msg) {
+  events.unshift({ msg, t: simTime });
+  if (events.length > 6) events.pop();
+  const el = document.getElementById('log');
+  el.innerHTML = events.map((e, i) =>
+    `<div style="opacity:${(1 - i * 0.16).toFixed(2)}">· ${e.msg}</div>`).join('');
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   4 · 世界演化
+   ═══════════════════════════════════════════════════════════════ */
+function stepField(dt) {
+  const d = clamp(CFG.diffuse * dt * 60, 0, 0.5);
+  for (let y = 0; y < GH; y++) {
+    const ym = (y - 1 + GH) % GH, yp = (y + 1) % GH;
+    for (let x = 0; x < GW; x++) {
+      const xm = (x - 1 + GW) % GW, xp = (x + 1) % GW;
+      const i = y * GW + x;
+      const c = field[i];
+      const avg = (field[ym * GW + x] + field[yp * GW + x] + field[y * GW + xm] + field[y * GW + xp]) * 0.25;
+      fieldTmp[i] = c + (avg - c) * d;
+    }
+  }
+  field.set(fieldTmp);
+
+  const g = CFG.regen * dt;
+  for (let i = 0; i < NCELL; i++) {
+    const f = field[i];
+    field[i] = f + g * (1 - f) * (0.30 + f * f);
+  }
+
+  if (Math.random() < CFG.bloom * dt) {
+    const cx = (Math.random() * GW) | 0, cy = (Math.random() * GH) | 0;
+    const rad = 6 + Math.random() * 12, amt = rnd(0.40, 0.85);
+    for (let j = -rad; j <= rad; j++) {
+      for (let i = -rad; i <= rad; i++) {
+        const d2 = (i * i + j * j) / (rad * rad + 0.001);
+        if (d2 > 1) continue;
+        const ix = ((cx + i) % GW + GW) % GW, iy = ((cy + j) % GH + GH) % GH;
+        const idx = iy * GW + ix;
+        field[idx] = Math.min(1.1, field[idx] + amt * (1 - d2));
+      }
+    }
+  }
+}
+
+/* 警报素：扩散得比营养快，衰减也快，只会短暂地留下「这里出事了」 */
+function stepSig(dt) {
+  const d = clamp(CFG.sigDiffuse * dt * 60, 0, 0.5);
+  for (let y = 0; y < GH; y++) {
+    const ym = ((y - 1 + GH) % GH) * GW, yp = ((y + 1) % GH) * GW, row = y * GW;
+    for (let x = 0; x < GW; x++) {
+      const xm = (x - 1 + GW) % GW, xp = (x + 1) % GW;
+      const i = row + x, c = sig[i];
+      const avg = (sig[ym + x] + sig[yp + x] + sig[row + xm] + sig[row + xp]) * 0.25;
+      sigTmp[i] = c + (avg - c) * d;
+    }
+  }
+  const k = Math.exp(-CFG.sigDecay * dt);
+  let sm = 0;
+  for (let i = 0; i < NCELL; i++) {
+    const v = sigTmp[i] * k;
+    sig[i] = v;
+    if (v > sm) sm = v;
+  }
+  sigMax = sm;
+
+  // 骸骨层：慢慢扩散、极慢衰减，是这片海自己的记忆
+  const dm = clamp(CFG.memDiffuse * dt * 60, 0, 0.4);
+  for (let y = 0; y < GH; y++) {
+    const ym = ((y - 1 + GH) % GH) * GW, yp = ((y + 1) % GH) * GW, row = y * GW;
+    for (let x = 0; x < GW; x++) {
+      const xm = (x - 1 + GW) % GW, xp = (x + 1) % GW;
+      const i = row + x, c = mem[i];
+      const avg = (mem[ym + x] + mem[yp + x] + mem[row + xm] + mem[row + xp]) * 0.25;
+      memTmp[i] = c + (avg - c) * dm;
+    }
+  }
+  const km = Math.exp(-CFG.memDecay * dt);
+  let mp = 0, ms = 0, hot = 0;
+  for (let i = 0; i < NCELL; i++) {
+    const v = memTmp[i] * km;
+    mem[i] = v;
+    if (v > mp) mp = v;
+    if (v > 0.6) hot++;
+    ms += v;
+  }
+  memPeak = mp; memMean = ms / NCELL; memHot = hot;
+}
+
+/* 空间哈希：找最近的另一个生命（谁的近、谁大） */
+const HB = 24, BW = CFG.world / HB, HB2 = HB * HB;
+const heads = new Int32Array(HB2);
+let nexts = new Int32Array(2048);
+
+function rebuildHash() {
+  heads.fill(-1);
+  if (nexts.length < cells.length + 8) nexts = new Int32Array(cells.length * 2 + 64);
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    const bx = (((c.x / BW) | 0) % HB + HB) % HB, by = (((c.y / BW) | 0) % HB + HB) % HB;
+    const b = by * HB + bx;
+    nexts[i] = heads[b]; heads[b] = i;
+  }
+}
+
+function nearestNeighbor(c) {
+  const bx = (((c.x / BW) | 0) % HB + HB) % HB, by = (((c.y / BW) | 0) % HB + HB) % HB;
+  let best = null, bestD = Infinity;
+  for (let j = -1; j <= 1; j++) {
+    const gy = ((by + j) % HB + HB) % HB;
+    for (let i = -1; i <= 1; i++) {
+      const gx = ((bx + i) % HB + HB) % HB;
+      let k = heads[gy * HB + gx];
+      while (k !== -1) {
+        const o = cells[k];
+        if (o !== c && o.alive) {
+          const dx = wrapD(o.x - c.x), dy = wrapD(o.y - c.y);
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestD) { bestD = d2; best = o; }
+        }
+        k = nexts[k];
+      }
+    }
+  }
+  return best ? { other: best, dist: Math.sqrt(bestD) } : null;
+}
+
+function step(dt) {
+  simTime += dt;
+  stepField(dt);
+  stepSig(dt);
+
+  // 生命密度场：让每个个体都能「闻」到附近有多少同类
+  bioField.fill(0);
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (!c.alive) continue;
+    const gx = (((c.x / GS) | 0) % GW + GW) % GW, gy = (((c.y / GS) | 0) % GH + GH) % GH;
+    bioField[gy * GW + gx] += 1;
+  }
+  rebuildHash();
+
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (!c.alive) continue;
+    c.near = nearestNeighbor(c);
+    c.update(dt);
+  }
+  if (newborns.length) {
+    for (const c of newborns) cells.push(c);
+    newborns.length = 0;
+  }
+
+  // 清理
+  let w = 0;
+  for (let i = 0; i < cells.length; i++) if (cells[i].alive) cells[w++] = cells[i];
+  cells.length = w;
+  pop = cells.length;
+
+  hist.t += dt;
+  if (hist.t >= 1) {
+    hist.t -= 1;
+    hist.pop.push(pop); hist.gen.push(maxGeneration);
+    if (hist.pop.length > 320) { hist.pop.shift(); hist.gen.shift(); }
+  }
+
+  for (let i = puffs.length - 1; i >= 0; i--) {
+    puffs[i].t += dt;
+    if (puffs[i].t > 2.2) puffs.splice(i, 1);
+  }
+
+  if (!watchCell || !watchCell.alive) watchCell = cells.reduce((a, b) => (!a || b.age > a.age) ? b : a, null);
+
+  // 第一次有生命学会吃肉，值得记一笔
+  if (!sawPredator) {
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i].p.bite > 0.5) {
+        sawPredator = true;
+        log('有生命开始撕咬同类了 · ' + cells[i].gen.hex(4));
+        break;
+      }
+    }
+  }
+
+  if (pop === 0) {
+    extinctionTimer += dt;
+    if (extinctionTimer > 3) {
+      extinctionTimer = 0;
+      spawnPrimordial(true);
+      log('原始汤再次沸腾 · 新的生命从混沌里长出来');
+    }
+  } else extinctionTimer = 0;
+
+  // 骸骨层连成片，说明这里反复死过东西——猎场成形了
+  if (!sawGround && memHot > 40) {
+    sawGround = true;
+    log('一片水域记住了死亡 · 猎场成形');
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   5 · 渲染
+   ═══════════════════════════════════════════════════════════════ */
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+const BASE_DPR = Math.min(2, window.devicePixelRatio || 1);
+const cam = { x: CFG.world / 2, y: CFG.world / 2 };
+const wrapD = v => { const w = CFG.world; return ((v + w / 2) % w + w) % w - w / 2; };
+
+const fcv = document.createElement('canvas');
+fcv.width = GW; fcv.height = GH;
+const fctx = fcv.getContext('2d');
+const fimg = fctx.createImageData(GW, GH);
+
+// 渲染缓冲上限：软渲染下超采样会吃掉全部帧率，超过 ~2.2M 像素就降采样
+const MAX_PIXELS = 2.2e6;
+const bd = document.createElement('canvas');
+
+function buildBackdrop() {
+  bd.width = canvas.width; bd.height = canvas.height;
+  const g = bd.getContext('2d');
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const bg = g.createRadialGradient(W * 0.5, H * 0.43, 0, W * 0.5, H * 0.43, Math.max(W, H) * 0.9);
+  bg.addColorStop(0, '#0b1d25');
+  bg.addColorStop(0.5, '#050d13');
+  bg.addColorStop(1, '#010305');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+}
+
+function resize() {
+  W = window.innerWidth; H = window.innerHeight;
+  DPR = BASE_DPR;
+  if (W * H * DPR * DPR > MAX_PIXELS) DPR = Math.sqrt(MAX_PIXELS / (W * H));
+  canvas.width = Math.max(1, Math.round(W * DPR));
+  canvas.height = Math.max(1, Math.round(H * DPR));
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  buildBackdrop();
+}
+window.addEventListener('resize', resize);
+resize();
+
+const dust = [];
+for (let i = 0; i < 220; i++) {
+  dust.push({ x: Math.random(), y: Math.random(), s: rnd(0.3, 1.4), a: rnd(0.05, 0.35), p: rnd(0, TAU), v: rnd(0.002, 0.02) });
+}
+
+function paintField() {
+  const d = fimg.data;
+  for (let i = 0; i < NCELL; i++) {
+    const f = clamp(field[i], 0, 1);
+    const v = Math.pow(f, 1.50);
+    const o = i * 4;
+    d[o]     = (4 + v * 30) | 0;
+    d[o + 1] = (6 + v * 165) | 0;
+    d[o + 2] = (12 + v * 140) | 0;
+    d[o + 3] = (80 + v * 140) | 0;
+  }
+  fctx.putImageData(fimg, 0, 0);
+}
+
+/* 警报素场：紫红色，只在本帧真的有人喊过时才重画 */
+const scv = document.createElement('canvas');
+scv.width = GW; scv.height = GH;
+const sctx = scv.getContext('2d');
+const simg = sctx.createImageData(GW, GH);
+let sigPeak = 0;
+function paintSig() {
+  let peak = 0;
+  const d = simg.data;
+  for (let i = 0; i < NCELL; i++) {
+    const s = sig[i];
+    if (s > peak) peak = s;
+    const v = Math.min(1, Math.pow(s, 0.78));
+    const o = i * 4;
+    d[o]     = (8 + v * 205) | 0;
+    d[o + 1] = (2 + v * 74) | 0;
+    d[o + 2] = (14 + v * 195) | 0;
+    d[o + 3] = (v * 195) | 0;
+  }
+  sigPeak = peak;
+  sctx.putImageData(simg, 0, 0);
+}
+
+/* 骸骨层：锈红色的海底沉淀，颜色越深说明这里死过越多东西 */
+const mcv = document.createElement('canvas');
+mcv.width = GW; mcv.height = GH;
+const mctx = mcv.getContext('2d');
+const mimg = mctx.createImageData(GW, GH);
+function paintMem() {
+  const d = mimg.data;
+  for (let i = 0; i < NCELL; i++) {
+    const m = mem[i];
+    const v = Math.min(1, m);
+    const a = v > 0.07 ? Math.min(1, Math.pow(v, 2.0) * 1.25) : 0;
+    const o = i * 4;
+    d[o]     = (150 + a * 80) | 0;
+    d[o + 1] = (50 + a * 40) | 0;
+    d[o + 2] = (14 + a * 14) | 0;
+    d[o + 3] = (a * 205) | 0;
+  }
+  mctx.putImageData(mimg, 0, 0);
+}
+
+/* 把营养场画到 1/3 分辨率的离屏画布，再一次性放大贴回主画布（省填充率） */
+const fcv2 = document.createElement('canvas');
+const f2ctx = fcv2.getContext('2d');
+function blitField(scale) {
+  const fs = 3;
+  const fw = Math.max(64, Math.ceil(W / fs)), fh = Math.max(48, Math.ceil(H / fs));
+  if (fcv2.width !== fw || fcv2.height !== fh) { fcv2.width = fw; fcv2.height = fh; }
+  f2ctx.setTransform(1, 0, 0, 1, 0, 0);
+  f2ctx.clearRect(0, 0, fw, fh);
+  f2ctx.save();
+  f2ctx.translate(fw / 2, fh / 2);
+  f2ctx.scale(scale / fs, scale / fs);
+  f2ctx.translate(-cam.x, -cam.y);
+  f2ctx.imageSmoothingEnabled = true;
+  const left = cam.x - (fw * fs) / (2 * scale), right = cam.x + (fw * fs) / (2 * scale);
+  const top = cam.y - (fh * fs) / (2 * scale), bottom = cam.y + (fh * fs) / (2 * scale);
+  const kx0 = Math.floor(left / CFG.world), kx1 = Math.floor(right / CFG.world);
+  const ky0 = Math.floor(top / CFG.world), ky1 = Math.floor(bottom / CFG.world);
+  for (let ky = ky0; ky <= ky1; ky++)
+    for (let kx = kx0; kx <= kx1; kx++)
+      f2ctx.drawImage(fcv, 0, 0, GW, GH, kx * CFG.world, ky * CFG.world, CFG.world, CFG.world);
+  // 警报素叠在营养之上（紫红）
+  if (sigPeak > 0.004) {
+    f2ctx.globalCompositeOperation = 'lighter';
+    for (let ky = ky0; ky <= ky1; ky++)
+      for (let kx = kx0; kx <= kx1; kx++)
+        f2ctx.drawImage(scv, 0, 0, GW, GH, kx * CFG.world, ky * CFG.world, CFG.world, CFG.world);
+    f2ctx.globalCompositeOperation = 'source-over';
+  }
+  // 骸骨层：更暗的锈色，压在营养和警报素底下
+  if (memPeak > 0.05) {
+    f2ctx.globalCompositeOperation = 'lighter';
+    f2ctx.globalAlpha = 0.75;
+    for (let ky = ky0; ky <= ky1; ky++)
+      for (let kx = kx0; kx <= kx1; kx++)
+        f2ctx.drawImage(mcv, 0, 0, GW, GH, kx * CFG.world, ky * CFG.world, CFG.world, CFG.world);
+    f2ctx.globalAlpha = 1;
+    f2ctx.globalCompositeOperation = 'source-over';
+  }
+  f2ctx.restore();
+
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.70;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(fcv2, 0, 0, fw, fh, 0, 0, W, H);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawCell(c, t) {
+  const p = c.p;
+  const glow = p.glow * (0.55 + 0.45 * Math.sin(t * 1.6 + c.seed));
+  const R = c.r;
+  // 吃肉吃得越狠，身体越偏暖色——一眼就能看出谁是猎人
+  const warm = clamp(p.bite * 1.7 - 0.05, 0, 1);
+  c.hueDisp = (c.hue + ((18 - c.hue + 540) % 360 - 180) * warm + 360) % 360;
+  if (c.hurt > 0.02) c.hueDisp = 0;
+
+  // 光晕
+  ctx.globalCompositeOperation = 'lighter';
+  const g0 = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, R * 5.2);
+  g0.addColorStop(0, `hsla(${c.hueDisp}, 92%, 62%, ${0.20 * glow + c.divideFlash * 0.18})`);
+  g0.addColorStop(0.35, `hsla(${c.hueDisp}, 90%, 55%, ${0.07 * glow})`);
+  g0.addColorStop(1, `hsla(${c.hueDisp}, 90%, 50%, 0)`);
+  ctx.fillStyle = g0;
+  ctx.beginPath(); ctx.arc(c.x, c.y, R * 5.2, 0, TAU); ctx.fill();
+
+  // 膜
+  const N = 22;
+  ctx.beginPath();
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU;
+    const wob = Math.sin(a * p.lobes + t * p.wobble * 2.2 + c.seed)
+              + 0.5 * Math.sin(a * (p.lobes + 3) - t * p.wobble * 1.3 + c.seed * 2.1);
+    const rr = R * (1 + p.membrane * wob);
+    const x = c.x + Math.cos(a) * rr, y = c.y + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+
+  ctx.globalCompositeOperation = 'source-over';
+  const g1 = ctx.createRadialGradient(
+    c.x - R * 0.25, c.y - R * 0.3, R * 0.1,
+    c.x, c.y, R * 1.1
+  );
+  g1.addColorStop(0, `hsla(${c.hueDisp}, 85%, 78%, 0.92)`);
+  g1.addColorStop(0.45, `hsla(${c.hueDisp}, 88%, 55%, 0.68)`);
+  g1.addColorStop(1, `hsla(${c.hueDisp + 18}, 92%, 34%, 0.30)`);
+  ctx.fillStyle = g1;
+  ctx.fill();
+
+  ctx.strokeStyle = `hsla(${c.hueDisp}, 100%, 82%, ${0.55 + c.divideFlash * 0.4})`;
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  // 细胞核
+  ctx.globalCompositeOperation = 'lighter';
+  const nx = c.x + Math.cos(c.seed + t * 0.7) * R * 0.18;
+  const ny = c.y + Math.sin(c.seed * 1.7 + t * 0.6) * R * 0.18;
+  const g2 = ctx.createRadialGradient(nx, ny, 0, nx, ny, R * 0.55);
+  g2.addColorStop(0, 'rgba(240,255,250,0.95)');
+  g2.addColorStop(0.5, `hsla(${c.hueDisp}, 100%, 80%, 0.5)`);
+  g2.addColorStop(1, `hsla(${c.hueDisp}, 100%, 70%, 0)`);
+  ctx.fillStyle = g2;
+  ctx.beginPath(); ctx.arc(nx, ny, R * 0.55, 0, TAU); ctx.fill();
+
+  // 内颗粒
+  for (let i = 0; i < 3; i++) {
+    const a = c.seed + t * (0.5 + i * 0.3) + i * 2.1;
+    const rr = R * (0.32 + 0.18 * i);
+    ctx.fillStyle = `hsla(${c.hueDisp + 30}, 100%, 88%, 0.55)`;
+    ctx.beginPath();
+    ctx.arc(c.x + Math.cos(a) * rr, c.y + Math.sin(a) * rr, Math.max(0.5, R * 0.075), 0, TAU);
+    ctx.fill();
+  }
+
+  // 纤毛
+  for (let i = 0; i < 5; i++) {
+    const a0 = (i / 5) * TAU + c.seed * 0.31 + t * 0.3;
+    const wave = Math.sin(t * 5.4 + i * 1.7 + c.seed) * 0.55;
+    ctx.strokeStyle = `hsla(${c.hueDisp}, 95%, 84%, ${0.30 * p.glow})`;
+    ctx.lineWidth = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(c.x + Math.cos(a0) * R * 0.95, c.y + Math.sin(a0) * R * 0.95);
+    ctx.quadraticCurveTo(
+      c.x + Math.cos(a0 + wave * 0.8) * R * 1.55,
+      c.y + Math.sin(a0 + wave * 0.8) * R * 1.55,
+      c.x + Math.cos(a0 + wave * 0.4) * R * 1.95,
+      c.y + Math.sin(a0 + wave * 0.4) * R * 1.95
+    );
+    ctx.stroke();
+  }
+
+  // 分裂闪光环
+  if (c.divideFlash > 0.02) {
+    ctx.strokeStyle = `hsla(${c.hueDisp}, 100%, 85%, ${c.divideFlash * 0.7})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, R * (1.2 + (1 - c.divideFlash) * 2.4), 0, TAU);
+    ctx.stroke();
+  }
+
+  // 咬合：一道从自己伸向猎物的獠牙
+  if (c.biteFlash > 0.05 && c.near && c.near.other.alive) {
+    const o = c.near.other, d = Math.max(1, c.near.dist);
+    const ux = (o.x - c.x) / d, uy = (o.y - c.y) / d;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = `hsla(18, 100%, 72%, ${c.biteFlash * 0.9})`;
+    ctx.lineWidth = Math.max(0.6, R * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(c.x + ux * R * 0.7, c.y + uy * R * 0.7);
+    ctx.lineTo(c.x + ux * (d - o.r * 0.3), c.y + uy * (d - o.r * 0.3));
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function draw(t) {
+  // 底色：一次性烘焙好的背景，直接整张贴（比每帧重建径向渐变快得多）
+  const p0 = performance.now();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.drawImage(bd, 0, 0);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const p1 = performance.now();
+
+  // 尘埃
+  ctx.globalCompositeOperation = 'lighter';
+  for (const d of dust) {
+    const y = (d.y + Math.sin(t * 0.2 + d.p) * 0.006) % 1;
+    ctx.fillStyle = `rgba(150,235,220,${d.a * 0.5})`;
+    ctx.fillRect(d.x * W, y * H, d.s, d.s);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  const p2 = performance.now();
+
+  // ── 视野：出生时贴近，随生命扩散缓缓拉远 ──
+  let view = clamp(500 + Math.sqrt(pop) * 42, 480, 900);
+  if (follow && watchCell) view = Math.min(view, 380);
+  const scale = Math.min(W, H) / view;
+  lastView = view; lastScale = scale;
+
+  // 镜头中心：跟随生命重心的漂移
+  let tx = CFG.world / 2, ty = CFG.world / 2;
+  if (follow && watchCell) {
+    tx = watchCell.x; ty = watchCell.y;
+  } else if (pop > 0) {
+    let sx = 0, sy = 0;
+    for (const c of cells) { sx += c.x; sy += c.y; }
+    tx = sx / pop; ty = sy / pop;
+  }
+  cam.x += wrapD(tx - cam.x) * 0.045;
+  cam.y += wrapD(ty - cam.y) * 0.045;
+
+  // 营养场（低分辨率离屏合成，再整屏叠加）
+  paintField();
+  paintSig();
+  paintMem();
+  blitField(scale);
+  const p3 = performance.now();
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(scale, scale);
+  ctx.translate(-cam.x, -cam.y);
+
+  // 死亡余烬
+  for (const pf of puffs) {
+    const k = pf.t / 2.2;
+    const px = cam.x + wrapD(pf.x - cam.x), py = cam.y + wrapD(pf.y - cam.y);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = `hsla(${pf.hue}, 80%, 60%, ${(1 - k) * 0.35})`;
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.arc(px, py, pf.r * (1 + k * 3.4), 0, TAU);
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // 生命（按环形拓扑取最近的那一份）
+  for (const c of cells) {
+    const px = cam.x + wrapD(c.x - cam.x);
+    const py = cam.y + wrapD(c.y - cam.y);
+    const sx = c.x, sy = c.y;
+    c.x = px; c.y = py;
+    drawCell(c, t);
+    c.x = sx; c.y = sy;
+  }
+
+  // 跟随标记
+  if (follow && watchCell) {
+    const px = cam.x + wrapD(watchCell.x - cam.x);
+    const py = cam.y + wrapD(watchCell.y - cam.y);
+    ctx.strokeStyle = 'rgba(160,255,235,0.35)';
+    ctx.lineWidth = 0.3;
+    ctx.setLineDash([3, 5]);
+    ctx.beginPath();
+    ctx.arc(px, py, watchCell.r * 2.8, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+  const p4 = performance.now();
+
+  drawSpark();
+  const p5 = performance.now();
+  prof.bg += (p1 - p0 - prof.bg) * 0.1;
+  prof.dust += (p2 - p1 - prof.dust) * 0.1;
+  prof.field += (p3 - p2 - prof.field) * 0.1;
+  prof.cells += (p4 - p3 - prof.cells) * 0.1;
+  prof.spark += (p5 - p4 - prof.spark) * 0.1;
+}
+
+/* 右上角：生命曲线 */
+function drawSpark() {
+  const w = Math.min(240, W * 0.24), h = 58;
+  const x = W - w - 22, y = 20;
+  const n = hist.pop.length;
+  if (n < 2) return;
+
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = 'rgba(2,8,12,0.55)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = 'rgba(140,240,220,0.26)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+
+  const maxP = Math.max(CFG.maxPop, ...hist.pop);
+  const px = i => x + (i / (n - 1)) * w;
+
+  // 种群
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const yy = y + h - (hist.pop[i] / maxP) * h;
+    if (i === 0) ctx.moveTo(px(i), yy); else ctx.lineTo(px(i), yy);
+  }
+  ctx.strokeStyle = 'rgba(150,255,232,0.95)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // 填充
+  ctx.lineTo(px(n - 1), y + h); ctx.lineTo(px(0), y + h); ctx.closePath();
+  const grd = ctx.createLinearGradient(0, y, 0, y + h);
+  grd.addColorStop(0, 'rgba(90,255,215,0.20)');
+  grd.addColorStop(1, 'rgba(90,255,215,0)');
+  ctx.fillStyle = grd;
+  ctx.fill();
+
+  // 世代
+  const maxG = Math.max(4, ...hist.gen);
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const yy = y + h - (hist.gen[i] / maxG) * h;
+    if (i === 0) ctx.moveTo(px(i), yy); else ctx.lineTo(px(i), yy);
+  }
+  ctx.strokeStyle = 'rgba(255,215,130,0.62)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.fillStyle = 'rgba(200,240,235,0.45)';
+  ctx.letterSpacing = '1px';
+  ctx.fillText('POPULATION / GENERATION', x + 2, y - 6);
+  ctx.restore();
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   6 · 循环 & HUD
+   ═══════════════════════════════════════════════════════════════ */
+const statsEl = document.getElementById('stats');
+let hudTimer = 0;
+
+function updateHUD() {
+  const w = watchCell;
+  const avgR = pop ? (cells.reduce((s, c) => s + c.r, 0) / pop) : 0;
+  const totalE = pop ? (cells.reduce((s, c) => s + c.energy, 0) / pop) : 0;
+  let nutrient = 0;
+  for (let i = 0; i < NCELL; i++) nutrient += field[i];
+  let carn = 0;
+  for (const c of cells) if (c.p.bite > 0.25) carn++;
+  const t = Math.floor(simTime);
+  const carnPct = pop ? (carn / pop * 100) : 0;
+
+  statsEl.innerHTML = `
+<div><span class="k">生命</span><b class="hi">${pop}</b> <span style="opacity:.35">/ ${CFG.maxPop}</span></div>
+<div><span class="k">世代</span><b>${maxGeneration}</b></div>
+<div><span class="k">时间</span><b>${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}</b></div>
+<div><span class="k">出生</span>${births} <span class="k" style="margin-left:6px">死亡</span>${deaths}</div>
+<div><span class="k">平均半径</span>${avgR.toFixed(2)}</div>
+<div><span class="k">平均能量</span>${totalE.toFixed(0)}</div>
+<div><span class="k">营养存量</span>${(nutrient / NCELL * 100).toFixed(1)}%</div>
+<div><span class="k">捕食者</span><b style="color:#ffb066">${carn}</b> <span style="opacity:.4">${carnPct.toFixed(0)}%</span></div>
+<div><span class="k">死后被捕食</span>${deathBy.prey}</div>
+<div><span class="k">警报素</span>${(Math.min(1, sigMax) * 100).toFixed(0)}% <span style="opacity:.35">此刻最浓处</span></div>
+<div><span class="k">骸骨层</span><b style="color:#e0873a">${(memMean * 100).toFixed(1)}%</b> <span style="opacity:.4">最深处 ${(Math.min(1, memPeak) * 100).toFixed(0)}%</span></div>
+<div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
+<div><span class="k">始祖基因</span><span style="opacity:.55">${seedHex}</span></div>
+`;
+}
+
+let seedHex = '';
+
+function spawnPrimordial(prewired = false) {
+  const gen = prewired ? Genome.random() : Genome.seeded();
+  if (!prewired) seedHex = gen.hex(8);
+  const p = gen.pheno();
+  const c = new Cell(gen, CFG.world / 2 + rnd(-60, 60), CFG.world / 2 + rnd(-60, 60),
+                     p.birthR, 60, 0, null);
+  c.divideFlash = 1;
+  cells.push(c);
+  watchCell = c;
+}
+
+/* 神迹：往海里放一只天生会吃同类的生命，看食物网会不会自己翻过来 */
+function releasePredator() {
+  let best = null, bestD = Infinity;
+  for (const c of cells) {
+    const d = (c.x - cam.x) ** 2 + (c.y - cam.y) ** 2;
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  const bx = best ? best.x : cam.x, by = best ? best.y : cam.y;
+  const gen = Genome.hunter();
+  const p = gen.pheno();
+  // 猎手要投在活物多的地方，而且彼此散开——它们闻得到同伴，挤在一起只会互相绕圈
+  const hosts = cells.slice();
+  for (let i = hosts.length - 1; i > 0; i--) {
+    const j = (Math.random() * (i + 1)) | 0;
+    [hosts[i], hosts[j]] = [hosts[j], hosts[i]];
+  }
+  const n = Math.min(4, Math.max(1, hosts.length));
+  for (let i = 0; i < n; i++) {
+    const host = hosts[i];
+    const hx = host ? host.x + rnd(-45, 45) : bx;
+    const hy = host ? host.y + rnd(-45, 45) : by;
+    const c = new Cell(gen.child(0.02), (hx + CFG.world) % CFG.world,
+                                        (hy + CFG.world) % CFG.world,
+                                        p.maxR * 0.92, 170, 0, null);
+    c.divideFlash = 1;
+    cells.push(c);
+    puffs.push({ x: c.x, y: c.y, r: c.r * 2, hue: 20, t: 0 });
+  }
+  log('你往海里放进了 ' + n + ' 只猎手 · ' + gen.hex(4));
+}
+
+function reset() {
+  cells = []; newborns = []; puffs = []; events = [];
+  births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
+  deathBy.starve = 0; deathBy.age = 0;
+  deathBy.prey = 0; sawPredator = false;
+  sawGround = false;
+  hist.pop.length = 0; hist.gen.length = 0; hist.t = 0;
+  uid = 1;
+  cam.x = CFG.world / 2; cam.y = CFG.world / 2;
+  initField();
+  sig.fill(0);
+  mem.fill(0);
+  // 生命中心周围先给一团营养
+  addNutrient(CFG.world / 2, CFG.world / 2, 0.55, 6);
+  document.getElementById('log').innerHTML = '';
+  spawnPrimordial(false);
+  log('第一个生命睁开了眼');
+}
+
+let last = performance.now(), acc = 0;
+let fpsAvg = 60, stepMs = 0, lastScale = 1, lastView = 900;
+const prof = { bg: 0, dust: 0, field: 0, cells: 0, spark: 0 };
+const FIXED = 1 / 60;
+
+function frame(now) {
+  const raw = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  const t = now / 1000;
+  if (raw > 0) fpsAvg += (1 / raw - fpsAvg) * 0.08;
+
+  if (!paused) {
+    acc += raw * speed;
+    let guard = 0;
+    const t0 = performance.now();
+    while (acc >= FIXED && guard < 6) { step(FIXED); acc -= FIXED; guard++; }
+    stepMs += ((performance.now() - t0) - stepMs) * 0.1;
+    if (guard >= 6) acc = 0;
+  }
+
+  draw(t);
+
+  hudTimer += raw;
+  if (hudTimer > 0.2) { hudTimer = 0; updateHUD(); }
+
+  requestAnimationFrame(frame);
+}
+
+/* ── 交互 ── */
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); paused = !paused; }
+  else if (e.key === 'f' || e.key === 'F') follow = !follow;
+  else if (e.key === 'r' || e.key === 'R') reset();
+  else if (e.key === 'b' || e.key === 'B') releasePredator();
+  else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
+  else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
+});
+canvas.addEventListener('dblclick', () => { follow = !follow; });
+
+// 点击投放营养：你也能亲手喂它们一口
+canvas.addEventListener('pointerdown', e => {
+  const scale = lastScale;
+  const wx = cam.x + (e.clientX - W / 2) / scale;
+  const wy = cam.y + (e.clientY - H / 2) / scale;
+  const x = ((wx % CFG.world) + CFG.world) % CFG.world;
+  const y = ((wy % CFG.world) + CFG.world) % CFG.world;
+  addNutrient(x, y, 0.85, 4.5);
+});
+
+reset();
+requestAnimationFrame(frame);
+
+/* 调试 / 观察接口 */
+window.__LIFE__ = {
+  stats() {
+    let nutrient = 0;
+    for (let i = 0; i < NCELL; i++) nutrient += field[i];
+    return {
+      pop, maxGeneration, births, deaths,
+      time: +simTime.toFixed(1),
+      nutrient: +(nutrient / NCELL).toFixed(3),
+      avgR: +(pop ? cells.reduce((s, c) => s + c.r, 0) / pop : 0).toFixed(2),
+      avgE: +(pop ? cells.reduce((s, c) => s + c.energy, 0) / pop : 0).toFixed(1),
+      top: cells.slice().sort((a, b) => b.generation - a.generation)[0]?.generation ?? null,
+      starve: deathBy.starve, old: deathBy.age,
+      prey: deathBy.prey,
+      carn: cells.filter(c => c.p.bite > 0.25).length,
+      avgBite: +(pop ? cells.reduce((s, c) => s + c.p.bite, 0) / pop : 0).toFixed(3),
+      memMean: +memMean.toFixed(3), memPeak: +memPeak.toFixed(3),
+      memHot,
+    };
+  },
+  predator: releasePredator,
+  setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },
+  // 不依赖 rAF 的推进：用于离线验证生态长跑（后台标签会被浏览器节流）
+  advance(sec) {
+    const n = Math.min(200000, Math.round(sec * 60));
+    for (let i = 0; i < n; i++) step(FIXED);
+    draw(performance.now() / 1000);
+    hudTimer = 1; updateHUD();
+    return this.stats();
+  },
+  perf() {
+    return {
+      fps: +fpsAvg.toFixed(1), stepMs: +stepMs.toFixed(2),
+      hidden: document.hidden, vis: document.visibilityState,
+      W, H, dpr: DPR, scale: +lastScale.toFixed(2), view: +lastView.toFixed(0),
+      prof: Object.fromEntries(Object.entries(prof).map(([k, v]) => [k, +v.toFixed(2)])),
+    };
+  },
+  series() { return hist.pop.slice(-150); },
+  pause(v) { paused = v; },
+  histo() {
+    const sorted = Array.from(field).sort((a, b) => a - b);
+    const q = p => +sorted[Math.floor(p * (sorted.length - 1))].toFixed(3);
+    return { min: q(0), p25: q(0.25), p50: q(0.5), p75: q(0.75), p95: q(0.95), max: q(1) };
+  },
+  reset,
+};
+})();
+</script>
+</body>
+</html>

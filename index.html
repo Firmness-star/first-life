@@ -96,6 +96,28 @@
   #tree canvas { display: block; position: static; inset: auto; width: 330px; height: 330px;
                  background: rgba(0,0,0,.25); border-radius: 6px; }
   #tree .tl { opacity: .45; margin-top: 6px; line-height: 1.6; }
+  /* 世界编年史 */
+  #chron {
+    position: fixed; left: 20px; top: 18px; width: 372px; max-height: 74vh; display: none; z-index: 7;
+    padding: 10px 12px 8px;
+    background: linear-gradient(180deg, rgba(6,18,22,.94), rgba(4,12,16,.96));
+    border: 1px solid rgba(120,240,215,.18); border-radius: 10px;
+    backdrop-filter: blur(9px); box-shadow: 0 18px 50px rgba(0,0,0,.55);
+    font-size: 10px; letter-spacing: .05em; color: #b8eee2;
+  }
+  #chron.on { display: block; animation: fadein .3s ease forwards; }
+  #chron .th { opacity: .5; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  #chron .th b { font-weight: 400; opacity: .7; cursor: pointer; }
+  #chron .th b:hover { opacity: 1; }
+  #chron .cl { max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+  #chron .ci { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px dashed rgba(120,240,215,.07); }
+  #chron .ci em { font-style: normal; opacity: .42; flex: 0 0 44px; }
+  #chron .ci span { flex: 1; opacity: .86; line-height: 1.5; }
+  #chron .ci.k-species span { color: #ffd88a; }
+  #chron .ci.k-mind span { color: #d2b2ff; }
+  #chron .ci.k-life span { color: #8ff0c8; }
+  #chron .ci.k-earth span { color: #8fc4ff; }
+  #chron .tl { opacity: .4; margin-top: 6px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -104,12 +126,17 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · T 谱系树（M 换维度）· B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
   <canvas id="treeCv" width="330" height="330"></canvas>
   <div class="tl" id="treeLg"></div>
+</div>
+<div id="chron">
+  <div class="th"><span>世界编年史 · 每一条都是世界自己写下的</span><b id="chronDl">导出</b></div>
+  <div class="cl" id="chronList"></div>
+  <div class="tl" id="chronLg"></div>
 </div>
 <div id="title">
   <div class="in">
@@ -989,6 +1016,53 @@ function log(msg) {
   const el = document.getElementById('log');
   el.innerHTML = events.map((e, i) =>
     `<div style="opacity:${(1 - i * 0.13).toFixed(2)}">· ${e.msg}</div>`).join('');
+  chronicle.push({ t: simTime, gen: maxGeneration, msg });
+  if (chronicle.length > 600) chronicle.shift();
+  if (chronOpen) renderChronicle();
+}
+
+/* 编年史：把世界自己写下的每一件事按模拟时间留下来，可以回看也可以导出 */
+const chronicle = [];
+let chronOpen = false;
+
+function fmtClock(t) {
+  const s = Math.max(0, Math.floor(t));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function chronKind(msg) {
+  if (/物种|分化|灭绝|活下来/.test(msg)) return 'species';
+  if (/传说|撒谎|谎言|怀疑|恐惧|学会|写进染色体|用进废退/.test(msg)) return 'mind';
+  if (/海平面|冰期|岛|岸线|陆地|地力|旱地/.test(msg)) return 'earth';
+  return 'life';
+}
+
+function renderChronicle() {
+  const list = document.getElementById('chronList');
+  if (!list) return;
+  list.innerHTML = chronicle.slice().reverse().map(e =>
+    `<div class="ci k-${chronKind(e.msg)}"><em>${fmtClock(e.t)}</em><span>${e.msg}</span></div>`).join('');
+  const lg = document.getElementById('chronLg');
+  if (lg) lg.textContent = `共 ${chronicle.length} 条 · 时间 ${fmtClock(simTime)} · 第 ${maxGeneration} 代 · 物种 ${species.filter(s => s.est === 1).length}`;
+}
+
+function toggleChronicle(force) {
+  chronOpen = force === undefined ? !chronOpen : !!force;
+  document.getElementById('chron').classList.toggle('on', chronOpen);
+  const st = document.getElementById('stats');
+  if (st) st.style.visibility = chronOpen ? 'hidden' : 'visible';
+  if (chronOpen) renderChronicle();
+  return chronOpen;
+}
+
+function exportChronicle() {
+  const lines = chronicle.map(e => `[${fmtClock(e.t)}] ${e.msg}`).join('\n');
+  const blob = new Blob([lines], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `first-life-chronicle-${Date.now()}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -2400,7 +2474,7 @@ function cycleTreeMode() {
 }
 
 function reset() {
-  cells = []; newborns = []; puffs = []; events = [];
+  cells = []; newborns = []; puffs = []; events = []; chronicle.length = 0;
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
   deathBy.starve = 0; deathBy.age = 0;
   deathBy.prey = 0; sawPredator = false;
@@ -2481,6 +2555,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
   else if (e.key === 'p' || e.key === 'P') releasePhoto();
   else if (e.key === 't' || e.key === 'T') toggleTree();
+  else if (e.key === 'h' || e.key === 'H') toggleChronicle();
   else if ((e.key === 'm' || e.key === 'M') && lineageOpen) cycleTreeMode();
   else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
@@ -2501,6 +2576,7 @@ canvas.addEventListener('pointerdown', e => {
   else addNutrient(x, y, 0.85, 4.5);
 });
 
+document.getElementById('chronDl').addEventListener('click', exportChronicle);
 reset();
 requestAnimationFrame(frame);
 
@@ -2582,6 +2658,8 @@ window.__LIFE__ = {
     return { i: bi, fear: +best.toFixed(3) };
   },
   closeInspector,
+  chronicle() { return chronicle.map(e => ({ t: +e.t.toFixed(1), gen: e.gen, msg: e.msg })); },
+  toggleChronicle,
   camTo(x, y) { cam.x = x; cam.y = y; return [cam.x, cam.y]; },
   setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },
   // 不依赖 rAF 的推进：用于离线验证生态长跑（后台标签会被浏览器节流）

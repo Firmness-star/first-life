@@ -1685,7 +1685,7 @@ async function runDuel(n = 16, secs = 20) {
   recordMirrorResult(chalCode, { hex: chalHex, gen: chalGen },
     { rows: duelResult.rows.map(r => ({ ...r.b })) }, true);
   if (winner === 1) setThrone(chalHex);
-  else if (winner === 0) setThrone(champ.hex);
+  else setThrone(champ.hex);           // 守擂胜或平局：王座都不动，王者留任
   renderDuel();
   renderMirrorBoard();
   if (winner === 1) log('王座战 · 挑战者「' + chalName + '」' + chalHex + ' 以 ' + duelResult.bWins + ':' + duelResult.aWins + ' 夺下王座 · 新王登基');

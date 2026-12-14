@@ -71,7 +71,8 @@
   #insp .hex span.f { color: #c9a0ff; opacity: .95; }
   #insp .hex span.d { color: #ffd76b; opacity: .95; }
   #insp .hex span.b { color: #ff8fb0; opacity: .95; }
-  #insp .hex span.s { color: #8ff0c8; opacity: .95; }
+ #insp .hex span.s { color: #8ff0c8; opacity: .95; }
+ #insp .hex span.p { color: #c8f06a; opacity: .95; }
   #insp .hex span.h { color: #ffd08a; opacity: .55; }
   #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
   #insp .x:hover { opacity: 1; }
@@ -136,6 +137,7 @@ const CFG = {
   landFood: 6.0,     // 岸上腐殖的再生倍率
   landDrain: 7.0,    // 上岸后每秒失水（干燥的代价）
   soilBite: 0.45,    // 在岸上吃一口，会把多少地力带走
+  photoGain: 0.78,   // 内共生体每秒从光里榨出的能量（按光强与 endo 比例）
   seaStart: 150,     // 第几秒开始涨水
   cyclePeriod: 300,  // 一轮冰期多少秒（涨满 + 退尽）
   seaAmp: 0.72,      // 海平面最高能涨到多少（0~1）
@@ -205,7 +207,7 @@ function initTerrain() {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
       const d = worldDist(px, py);
       const i = gy * GW + gx;
-      lightMap[i] = clamp(1 - (d - CFG.shallowR) / (CFG.deepR - CFG.shallowR), 0.26, 1);
+      lightMap[i] = clamp(1 - (d - CFG.shallowR) / (CFG.deepR - CFG.shallowR), 0.06, 1);
       landMap[i] = d < landR ? 1 : 0;
       soil[i] = landMap[i];
     }
@@ -305,8 +307,8 @@ function addNutrient(x, y, amt, rad = 1) {
     3 路输出：横向、纵向、分泌 */
 const NIN = 44, NH = 10, NOUT = 3;
 const GLEN = 512;
-const TRAIT = 29;                 // 前 21 字节是性状，21~28 是继承来的「恐惧罗盘」
-const FEAR = 21;                  // 恐惧罗盘所在字节
+const TRAIT = 30;                 // 前 22 字节是性状，22~29 是继承来的「恐惧罗盘」
+const FEAR = 22;                  // 恐惧罗盘所在字节
 const BRAIN = TRAIT;              // 之后是神经权重
 const BRAIN_LEN = NH * NIN + NH + NOUT * NH + NOUT;
 const DIRS = 8;
@@ -349,6 +351,7 @@ class Genome {
       deceit:  this.sl(14, 0.0, 1.0),      // 撒谎：把「危险」喊成「有吃的」
       land:    this.sl(15, 0.0, 1.0),      // 登陆：能离开水，去岸上吃腐殖
       stick:   this.sl(20, 0.0, 1.0),      // 黏着：和同伴抱在一起，变成多细胞（独占一格，不再和咬合共用）
+      endo:    this.sl(21, 0.0, 1.0),      // 内共生：体内住着会吃光的小家伙
       warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
       // ── 第四层：继承来的「恐惧罗盘」──
       fearBase: this.fearVector(),
@@ -409,6 +412,7 @@ class Genome {
     set(14, 0.04);           // deceit：默认诚实
     set(15, 0.02);           // land：默认离不开水
     set(20, 0.02);           // stick：默认独居
+    set(21, 0.0);            // endo：体内没有共生体
     for (let d = 0; d < DIRS; d++) set(FEAR + d, 0.5);   // 恐惧罗盘：出生时一片空白
 
     const { W1, B1, W2, B2 } = g.brain();
@@ -522,6 +526,18 @@ class Genome {
     br.W2[0 * NH + 5] = 0.9; br.W2[1 * NH + 6] = 0.9;
     for (let o = 0; o < NOUT; o++) br.B2[o] = 0;
     return Genome.writeBrain(g, br);
+  }
+
+  /* 光能种：一只吞下了光、却没有消化的生命——体内住着一个会吃光的小家伙 */
+  static photo() {
+    const g = Genome.seeded();
+    const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
+    set(21, 0.92);           // endo：体内住着光合体
+    set(7, 96 / 360);        // hue：金绿
+    set(4, 0.42);            // eat：吃得比藻食者差一点
+    set(5, 0.95);            // eff
+    set(2, 0.45);            // speed
+    return g;
   }
 
   child(rate) {
@@ -674,6 +690,11 @@ class Cell {
     this.eaten += take;
     const gain = take * CFG.energyPerNutrient * p.eff;
     this.energy += gain;
+    // 内共生：体内的光合体直接从光里榨能量，越靠近岸越亮
+    if (p.endo > 0.02) {
+      const lg = lightAt(this.x, this.y);
+      if (lg > 0.02) this.energy += p.endo * lg * CFG.photoGain * dt;
+    }
 
     // 代谢消耗
     // 怀疑是有成本的：不肯听话的人要多走很多冤枉路
@@ -700,6 +721,16 @@ class Cell {
           if (o.energy <= 0.5) {
             o.die('prey');
             this.energy += 12 + o.energy * 0.30 + o.r * 2;   // 连尸体一起吃掉
+            // 吞而不化：猎物身上如果带着光合体，有机会活着留在捕食者体内
+            if (o.p.endo > 0.12 && this.p.endo < 0.88 && Math.random() < 0.35) {
+              const nv = Math.min(1, this.p.endo + o.p.endo * 0.45);
+              this.p.endo = nv;
+              this.gen.b[21] = clamp(Math.round(nv * 255), 0, 255);
+              if (!sawEndo) {
+                sawEndo = true;
+                log('有生命吞下了光 · 却没有消化 · 它体内多了一张会吃光的嘴');
+              }
+            }
           }
         }
       }
@@ -871,7 +902,7 @@ let watchCell = null;
 let extinctionTimer = 0;
 let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
 let legendMatch = 100;
-let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false;
+let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -1406,6 +1437,19 @@ function drawCell(c, t) {
     ctx.stroke();
   }
 
+  // 内共生体：体内住着的金绿小客（会吃光的那位）
+  if (p.endo > 0.2) {
+    const n = 1 + Math.round(p.endo * 4);
+    for (let i = 0; i < n; i++) {
+      const a = c.seed * 2 + t * 0.8 + i * 1.9;
+      const rr = R * (0.30 + 0.14 * (i % 3));
+      ctx.fillStyle = `hsla(96, 100%, 72%, ${0.6 * p.endo})`;
+      ctx.beginPath();
+      ctx.arc(c.x + Math.cos(a) * rr, c.y + Math.sin(a) * rr, Math.max(0.6, R * 0.11), 0, TAU);
+      ctx.fill();
+    }
+  }
+
   // 分裂闪光环
   if (c.divideFlash > 0.02) {
     ctx.strokeStyle = `hsla(${c.hueDisp}, 100%, 85%, ${c.divideFlash * 0.7})`;
@@ -1692,7 +1736,7 @@ function renderInspector() {
 
   let hex = '';
   for (let i = 0; i < GLEN; i++) {
-    const cls = i === 14 ? 'b' : i === 13 ? 'd' : i === 20 ? 's' : i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
+  const cls = i === 14 ? 'b' : i === 13 ? 'd' : i === 20 ? 's' : i === 21 ? 'p' : i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
     hex += byteSpan(c.gen.b[i], cls);
     if ((i + 1) % 16 === 0) hex += '<br>';
   }
@@ -1713,6 +1757,7 @@ function renderInspector() {
 <div class="row"><i>撒谎</i><span style="color:${p.deceit > 0.52 ? '#ff8fb0' : '#7fffdc'}">${(p.deceit * 100).toFixed(0)}%</span></div>
 <div class="row"><i>黏着</i><span style="color:${p.stick > 0.55 ? '#8ff0c8' : '#7fffdc'}">${(p.stick * 100).toFixed(0)}%</span></div>
 <div class="row"><i>登陆</i><span style="color:${p.land > 0.5 ? '#ffe6a8' : '#7fffdc'}">${(p.land * 100).toFixed(0)}%</span></div>
+<div class="row"><i>内共生</i><span style="color:${p.endo > 0.25 ? '#c8f06a' : '#7fffdc'}">${(p.endo * 100).toFixed(0)}%</span></div>
 <div class="row"><i>怀疑</i><span style="color:#ffd76b">${(c.doubt * 100).toFixed(0)}%${c.broke ? ` · 亲手破除 ${c.broke} 条传说` : ''}</span></div>
 <div class="sec">
   <div class="t">恐惧罗盘 · 这一生 / 祖先</div>
@@ -1745,30 +1790,31 @@ const species = [];
 let speciesTimer = 0;
 let speciesEstablished = 0;
 let sawSpecies = false;
+let speciesLogT = -99;
 
 function markerOf(c) {
-  // 三个维度：怎么吃、在哪活、是否抱团（归一化到同一个尺度）
-  return [c.p.bite * 1.6, c.p.land * 1.2, c.p.stick * 1.4];
+  // 四个维度：怎么吃、在哪活、是否抱团、体内住着谁（归一化到同一个尺度）
+  return [c.p.bite * 1.6, c.p.land * 1.2, c.p.stick * 1.4, c.p.endo * 1.4];
 }
-function speciesName(cx, cy, cz) {
-  const bite = cx / 1.6, land = cy / 1.2, stick = cz / 1.4;
+function speciesName(cx, cy, cz, cw = 0) {
+  const bite = cx / 1.6, land = cy / 1.2, stick = cz / 1.4, endo = cw / 1.4;
   const pre = land > 0.55 ? '陆生' : '';
   const body = bite > 0.28 ? '掠食者' : (stick > 0.55 ? '群体' : '藻食者');
-  return pre + body;
+  return (endo > 0.35 ? '光合' : '') + pre + (endo > 0.35 && body === '藻食者' ? '者' : body);
 }
 function reclusterSpecies() {
   const R = 0.5;
-  for (const sp of species) { sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; }
+  for (const sp of species) { sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; sp.sw = 0; }
   const free = [];
   for (const c of cells) {
     const m = markerOf(c);
     let best = null, bd = R;
     for (const sp of species) {
-      const d = Math.hypot(m[0] - sp.cx, m[1] - sp.cy, m[2] - sp.cz);
+      const d = Math.hypot(m[0] - sp.cx, m[1] - sp.cy, m[2] - sp.cz, m[3] - (sp.cw || 0));
       if (d < bd) { bd = d; best = sp; }
     }
     if (best) {
-      c.sp = best; best.n++; best.sx += m[0]; best.sy += m[1]; best.sz += m[2];
+      c.sp = best; best.n++; best.sx += m[0]; best.sy += m[1]; best.sz += m[2]; best.sw += m[3];
     } else { c.sp = null; free.push(c); }
   }
   // 没归属的个体：只有成群的（>=6 只）才算一个新物种，落单的突变先不算
@@ -1778,20 +1824,22 @@ function reclusterSpecies() {
     const group = [seedC];
     for (let i = free.length - 1; i >= 0; i--) {
       const mm = markerOf(free[i]);
-      if (Math.hypot(mm[0] - sm[0], mm[1] - sm[1], mm[2] - sm[2]) < R) group.push(free.splice(i, 1)[0]);
+      if (Math.hypot(mm[0] - sm[0], mm[1] - sm[1], mm[2] - sm[2], mm[3] - sm[3]) < R) group.push(free.splice(i, 1)[0]);
     }
     if (group.length >= 6) {
-      let sx = 0, sy = 0, sz = 0;
-      for (const c of group) { const mm = markerOf(c); sx += mm[0]; sy += mm[1]; sz += mm[2]; }
-      const sp = { cx: sx / group.length, cy: sy / group.length, cz: sz / group.length,
-                   n: group.length, sx, sy, sz, grid: new Float32Array(NCELL), born: simTime, est: 0 };
-      sp.name = speciesName(sp.cx, sp.cy, sp.cz);
+      let sx = 0, sy = 0, sz = 0, sw = 0;
+      for (const c of group) { const mm = markerOf(c); sx += mm[0]; sy += mm[1]; sz += mm[2]; sw += mm[3]; }
+      const sp = { cx: sx / group.length, cy: sy / group.length, cz: sz / group.length, cw: sw / group.length,
+                   n: group.length, sx, sy, sz, sw, grid: new Float32Array(NCELL), born: simTime, est: 0 };
+      sp.name = speciesName(sp.cx, sp.cy, sp.cz, sp.cw);
       for (const c of group) c.sp = sp;
       species.push(sp);
     }
   }
   for (const sp of species) {
-    if (sp.n > 0) { sp.cx = sp.sx / sp.n; sp.cy = sp.sy / sp.n; sp.cz = sp.sz / sp.n; }
+    if (sp.n > 0) {
+      sp.cx = sp.sx / sp.n; sp.cy = sp.sy / sp.n; sp.cz = sp.sz / sp.n; sp.cw = sp.sw / sp.n;
+    }
     sp.est = sp.n >= 8 ? 1 : 0;
   }
   for (let i = species.length - 1; i >= 0; i--) if (species[i].n === 0) species.splice(i, 1);
@@ -1805,14 +1853,19 @@ function reclusterSpecies() {
     c.sp.grid[idx]++;
   }
   const est = species.filter(s => s.est === 1).length;
-  if (est > speciesEstablished) {
-    const top = species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0];
+  if (est !== speciesEstablished) {
+    const changed = est > speciesEstablished ? 1 : -1;
     speciesEstablished = est;
-    log(`第 ${est} 个物种分化出来了 · ${top ? top.name : '生命'}`);
-    sawSpecies = true;
-  } else if (est < speciesEstablished) {
-    speciesEstablished = est;
-    log('物种数退回 ' + est + ' · 有一支没能活下来');
+    if (simTime - speciesLogT > 12) {
+      speciesLogT = simTime;
+      if (changed > 0) {
+        const top = species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0];
+        log(`第 ${est} 个物种分化出来了 · ${top ? top.name : '生命'}`);
+        sawSpecies = true;
+      } else {
+        log('物种数退回 ' + est + ' · 有一支没能活下来');
+      }
+    }
   }
 }
 
@@ -1854,6 +1907,9 @@ function updateHUD() {
   // 物种：按表型聚类后的「种」，只有成群的才算
   const spList = species.filter(s => s.est === 1).sort((a, b) => b.n - a.n);
   const spTop = spList.length ? spList[0] : null;
+  // 内共生：体内住着光合体、能靠光活着的
+  let photoN = 0;
+  for (const c of cells) if (c.p.endo > 0.25) photoN++;
   // 登陆者：真正踩着岸在岸上活着的（不只是一个 land 基因）
   let landers = 0;
   for (const c of cells) if (onLand(c.x, c.y)) landers++;
@@ -1903,6 +1959,7 @@ function updateHUD() {
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
+<div><span class="k">内共生</span><b style="color:#c8f06a">${photoN}</b> <span style="opacity:.4">体内住着吃光的</span></div>
 <div><span class="k">登陆者</span><b style="color:#ffe6a8">${landers}</b> <span style="opacity:.4">离开了水</span></div>
 <div><span class="k">怀疑</span><b style="color:#ffd76b">${(dAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最高 ${(dTop * 100).toFixed(0)}% · 已破除 ${legendsBroken} 条传说</span></div>
 <div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
@@ -1996,6 +2053,26 @@ function releaseSettler() {
   log('你往浅滩上放进了 3 只陆生种 · ' + gen.hex(4));
 }
 
+/* 神迹：把会吃光的生命放进浅海——看光合能不能被吃掉、又被带进别的身体里 */
+function releasePhoto() {
+  const gen = Genome.photo();
+  const p = gen.pheno();
+  const base = rnd(0, TAU);
+  for (let i = 0; i < 3; i++) {
+    const a = base + i * 0.6;
+    const rr = CFG.islandR + 230;
+    const c = new Cell(gen.child(0.02),
+                       (CFG.world / 2 + Math.cos(a) * rr + CFG.world) % CFG.world,
+                       (CFG.world / 2 + Math.sin(a) * rr + CFG.world) % CFG.world,
+                       p.maxR * 0.9, 150, 0, null);
+    c.divideFlash = 1;
+    cells.push(c);
+    puffs.push({ x: c.x, y: c.y, r: c.r * 2, hue: 96, t: 0 });
+  }
+  cam.x = CFG.world / 2; cam.y = CFG.world / 2;
+  log('你往浅海里放进了 3 只会吃光的生命 · ' + gen.hex(4));
+}
+
 function reset() {
   cells = []; newborns = []; puffs = []; events = [];
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
@@ -2006,6 +2083,7 @@ function reset() {
   sawMulti = false;
   sawBare = false;
   sawSea = false;
+  sawEndo = false;
   seaLevel = 0;
   glacialCycles = 0;
   sawHighStand = false;
@@ -2068,6 +2146,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
+  else if (e.key === 'p' || e.key === 'P') releasePhoto();
   else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
   else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
@@ -2123,14 +2202,17 @@ window.__LIFE__ = {
       bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
       landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
+      endo: cells.filter(c => c.p.endo > 0.25).length,
+      endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
       species: species.filter(s => s.est === 1).length,
       speciesTop: +((species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0]?.n || 0) / Math.max(1, pop)).toFixed(3),
     };
   },
   speciesList() {
     return species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)
-      .map(s => ({ name: s.name, n: s.n, bite: +(s.cx / 1.6).toFixed(2), land: +(s.cy / 1.2).toFixed(2), stick: +(s.cz / 1.4).toFixed(2) }));
+      .map(s => ({ name: s.name, n: s.n, bite: +(s.cx / 1.6).toFixed(2), land: +(s.cy / 1.2).toFixed(2), stick: +(s.cz / 1.4).toFixed(2), endo: +((s.cw || 0) / 1.4).toFixed(2) }));
   },
+  photo() { releasePhoto(); },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */
   culture() {
     const sum = new Float32Array(DIRS);

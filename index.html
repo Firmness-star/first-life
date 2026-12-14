@@ -136,6 +136,11 @@
   #mirror .mrow.ok span { color: #8ff0c8; }
   #mirror .mrow.dead span { color: #ff9a8a; }
   #mirror .tl { opacity: .45; margin-top: 6px; line-height: 1.6; }
+  #mirror .bd { margin-top: 8px; border-top: 1px solid rgba(120,240,215,.14); padding-top: 6px; max-height: 24vh; overflow-y: auto; }
+  #mirror .bh { opacity: .6; margin-bottom: 4px; }
+  #mirror .bh b { opacity: .75; font-weight: 400; }
+  #mirror .fam { margin-top: 5px; font-size: 9px; opacity: .4; letter-spacing: .08em; }
+  #mirror .mrow.crown span { color: #ffe08a; }
 </style>
 </head>
 <body>
@@ -160,6 +165,7 @@
   <div class="th">生命之镜 · 把一只生命的基因放进几个陌生的世界</div>
   <div class="mi" id="mirrorBody"></div>
   <div class="tl" id="mirrorLg"></div>
+  <div class="bd" id="mirrorBoard"></div>
 </div>
 <input type="file" id="saveFile" accept=".json,application/json" style="display:none">
 <div id="title">
@@ -1303,6 +1309,7 @@ function renderMirror() {
   const el = document.getElementById('mirrorBody');
   const lg = document.getElementById('mirrorLg');
   if (!el) return;
+  renderMirrorBoard();
   if (!mirrorResult) {
     el.innerHTML = '<div class="mrow">按 J 开始：取当前活得最久的一只生命，把它的一份基因放进 8 个全新的世界，各活 30 秒。</div>';
     if (lg) lg.textContent = '';
@@ -1326,6 +1333,144 @@ function toggleMirror(force) {
   document.getElementById('mirror').classList.toggle('on', mirrorOpen);
   if (mirrorOpen) renderMirror();
   return mirrorOpen;
+}
+
+/* ── 镜界排行榜：跨实验累积的基因成绩单、家族与「世界之种」 ── */
+const MIRROR_KEY = 'firstLife.mirror.v23';
+let mirrorBoard = [];
+const SEED_A = ['霜','澜','靛','玄','岚','曜','素','澄','幽','苍','绯','赭','青','白','墨','朱'];
+const SEED_B = ['苔','苇','螺','萤','杉','盐','沙','雪','藤','鲤','蜉','壳','藻','蕨','蛾','露'];
+
+function seedName(hex) {
+  const a = parseInt(hex.slice(0, 2), 16) || 0;
+  const b = parseInt(hex.slice(2, 4), 16) || 0;
+  return SEED_A[a % SEED_A.length] + SEED_B[b % SEED_B.length];
+}
+
+function mirrorScore(e) {
+  const w = Math.max(1, e.worlds);
+  const surv = e.aliveWorlds / w;
+  const avgPop = e.sumPop / w;
+  const avgGen = e.sumGen / w;
+  const avgLand = e.sumLanders / w;
+  return surv * 100 + Math.min(60, avgPop * 0.8) + avgGen * 4 + avgLand * 1.5;
+}
+
+function mirrorBoardLoad() {
+  try {
+    const raw = localStorage.getItem(MIRROR_KEY);
+    if (raw) {
+      const d = JSON.parse(raw);
+      if (Array.isArray(d)) mirrorBoard = d;
+    }
+  } catch (e) {}
+}
+mirrorBoardLoad();
+
+function mirrorBoardSave() {
+  try { localStorage.setItem(MIRROR_KEY, JSON.stringify(mirrorBoard)); } catch (e) {}
+}
+
+function mirrorChampion() {
+  if (!mirrorBoard.length) return null;
+  let best = mirrorBoard[0];
+  for (const e of mirrorBoard) if (mirrorScore(e) > mirrorScore(best)) best = e;
+  return best;
+}
+
+function genomeDist(c1, c2) {
+  const a = unb64(c1), b = unb64(c2);
+  if (!a || !b || a.length !== b.length) return 1;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+  return s / (a.length * 255);
+}
+
+/* 把基因组按互相距离 < 0.3 归成家族（并查集） */
+function mirrorFamilies() {
+  const n = mirrorBoard.length;
+  const par = Array.from({ length: n }, (_, i) => i);
+  const find = i => (par[i] === i ? i : (par[i] = find(par[i])));
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (genomeDist(mirrorBoard[i].code, mirrorBoard[j].code) < 0.30) par[find(i)] = find(j);
+    }
+  }
+  const map = new Map();
+  mirrorBoard.forEach((e, i) => {
+    const k = find(i);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(e);
+  });
+  const groups = [...map.values()];
+  for (const g of groups) g.sort((a, b) => mirrorScore(b) - mirrorScore(a));
+  groups.sort((a, b) => mirrorScore(b[0]) - mirrorScore(a[0]));
+  return groups;
+}
+
+function recordMirrorResult(code, meta, r) {
+  const rows = r.rows;
+  const n = rows.length;
+  const alive = rows.filter(x => x.alive).length;
+  const sumPop = rows.reduce((a, x) => a + x.pop, 0);
+  const sumGen = rows.reduce((a, x) => a + x.gen, 0);
+  const sumLand = rows.reduce((a, x) => a + x.landers, 0);
+  const bestPop = Math.max(...rows.map(x => x.pop));
+  const bestGen = Math.max(...rows.map(x => x.gen));
+  const prevChamp = mirrorChampion();
+  let e = mirrorBoard.find(x => x.hex === meta.hex);
+  if (e) {
+    e.code = code; e.runs += 1; e.worlds += n; e.aliveWorlds += alive;
+    e.sumPop += sumPop; e.sumGen += sumGen; e.sumLanders += sumLand;
+    e.bestPop = Math.max(e.bestPop, bestPop);
+    e.bestGen = Math.max(e.bestGen, bestGen);
+    e.lastT = Date.now();
+  } else {
+    e = {
+      hex: meta.hex, code, name: seedName(meta.hex), firstGen: meta.gen,
+      firstSeen: Date.now(), lastT: Date.now(),
+      runs: 1, worlds: n, aliveWorlds: alive, sumPop, sumGen, sumLanders: sumLand,
+      bestPop, bestGen,
+    };
+    mirrorBoard.push(e);
+  }
+  if (mirrorBoard.length > 24) {
+    mirrorBoard.sort((a, b) => mirrorScore(b) - mirrorScore(a));
+    mirrorBoard.length = 24;
+  }
+  mirrorBoardSave();
+  const nowChamp = mirrorChampion();
+  if (nowChamp && (!prevChamp || prevChamp.hex !== nowChamp.hex)) {
+    const pct = Math.round(nowChamp.aliveWorlds / nowChamp.worlds * 100);
+    log('新的世界之种 · 「' + nowChamp.name + '」' + nowChamp.hex + ' · 存活率 ' + pct + '%');
+  }
+  renderMirrorBoard();
+  return e;
+}
+
+function renderMirrorBoard() {
+  const el = document.getElementById('mirrorBoard');
+  if (!el) return;
+  if (!mirrorBoard.length) { el.innerHTML = ''; return; }
+  const champ = mirrorChampion();
+  const groups = mirrorFamilies();
+  let html = '<div class="bh">镜界排行榜 · ' + mirrorBoard.length + ' 支基因 · ' +
+    groups.length + ' 个家族' + (champ ? ' · 世界之种：<b>「' + champ.name + '」' + champ.hex + '</b>' : '') + '</div>';
+  let shown = 0;
+  for (let gi = 0; gi < groups.length && shown < 8; gi++) {
+    const g = groups[gi];
+    if (groups.length > 1) html += '<div class="fam">族 ' + (gi + 1) + ' · 亲缘 ' + g.length + ' 支</div>';
+    for (const e of g) {
+      if (shown >= 8) break;
+      shown++;
+      const w = Math.max(1, e.worlds);
+      const crown = champ && e.hex === champ.hex;
+      const surv = Math.round(e.aliveWorlds / w * 100);
+      html += `<div class="mrow ${crown ? 'crown' : 'ok'}"><em>${crown ? '★' : '·'}</em><span>${
+        (crown ? '「' + e.name + '」' : '「' + e.name + '」')} ${e.hex} · 存活 ${e.aliveWorlds}/${w}（${surv}%）· 均活 ${(e.sumPop / w).toFixed(0)} · 均第 ${(e.sumGen / w).toFixed(1)} 代 · 上岸 ${(e.sumLanders / w).toFixed(1)} · 分 ${mirrorScore(e).toFixed(0)}</span></div>`;
+    }
+  }
+  el.innerHTML = html;
 }
 
 async function runMirror(n = 8, secs = 30) {
@@ -1372,6 +1517,7 @@ async function runMirror(n = 8, secs = 30) {
   }
   const alive = mirrorResult.rows.filter(r => r.alive).length;
   log('生命之镜 · ' + meta.hex + ' 的基因被放进 ' + n + ' 个陌生世界 · ' + alive + ' 个活了下来');
+  recordMirrorResult(code, meta, mirrorResult);
   return mirrorResult;
 }
 
@@ -3004,6 +3150,9 @@ window.__LIFE__ = {
   releaseVial,
   mirror: runMirror,
   mirrorResult() { return mirrorResult; },
+  mirrorBoard() { return mirrorBoard.map(e => ({ ...e, score: +mirrorScore(e).toFixed(1) })); },
+  mirrorChampion() { const c = mirrorChampion(); return c ? { hex: c.hex, name: c.name, score: +mirrorScore(c).toFixed(1) } : null; },
+  clearMirrorBoard() { mirrorBoard = []; mirrorBoardSave(); renderMirrorBoard(); },
   toggleMirror,
   replaceSeedWith,
   camTo(x, y) { cam.x = x; cam.y = y; return [cam.x, cam.y]; },

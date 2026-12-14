@@ -149,6 +149,11 @@
   #duel .mrow.a { color: #ffe08a; }
   #duel .mrow.b { color: #a9d8ff; }
   #duel .mrow.t { color: #b8eee2; }
+  #duel .bd { margin-top: 8px; border-top: 1px solid rgba(120,240,215,.14); padding-top: 6px; max-height: 26vh; overflow-y: auto; }
+  #duel .bh { opacity: .6; margin-bottom: 4px; }
+  #duel .bh b { opacity: .75; font-weight: 400; }
+  #duel .mrow.reign span { color: #cfe9e0; }
+  #duel .mrow.reign.now span { color: #ffe08a; }
   #duel .verdict { margin-top: 6px; font-size: 11px; letter-spacing: .08em; }
   #duel .verdict.champ { color: #ffe08a; }
   #duel .verdict.chal { color: #a9d8ff; }
@@ -160,7 +165,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· S 存档 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· S 存档 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -182,6 +187,7 @@
   <div class="th">王座战 · 同一批世界 · 同一个种子 · 守擂者 vs 挑战者</div>
   <div class="mi" id="duelBody"></div>
   <div class="tl" id="duelLg"></div>
+  <div class="bd" id="duelBoard"></div>
 </div>
 <input type="file" id="saveFile" accept=".json,application/json" style="display:none">
 <div id="title">
@@ -1573,6 +1579,7 @@ function renderDuel() {
   const el = document.getElementById('duelBody');
   const lg = document.getElementById('duelLg');
   if (!el) return;
+  renderDynasty();
   const r = duelResult;
   if (!r) {
     el.innerHTML = '<div class="mrow"><span>按 W 开始：取排行榜上的世界之种守擂，当前世界里活得最久的那只挑战；同一批 16 个世界、同一个随机种子，各跑 20 秒。</span></div>';
@@ -1684,7 +1691,80 @@ async function runDuel(n = 16, secs = 20) {
   if (winner === 1) log('王座战 · 挑战者「' + chalName + '」' + chalHex + ' 以 ' + duelResult.bWins + ':' + duelResult.aWins + ' 夺下王座 · 新王登基');
   else if (winner === 0) log('王座战 · 守擂者「' + champ.name + '」' + champ.hex + ' 以 ' + duelResult.aWins + ':' + duelResult.bWins + ' 守住王座');
   else log('王座战 · 守擂者「' + champ.name + '」与挑战者「' + chalName + '」打平 ' + duelResult.aWins + ':' + duelResult.bWins + ' · 王座不动');
+  recordDynasty(champ, duelResult.chal, duelResult);
   return duelResult;
+}
+
+/* ── 王朝史：每一场王座战与每一位王者的在位记录 ── */
+const DYNASTY_KEY = 'firstLife.dynasty.v25';
+let dynasty = [];
+try {
+  const raw = localStorage.getItem(DYNASTY_KEY);
+  if (raw) { const d = JSON.parse(raw); if (Array.isArray(d)) dynasty = d; }
+} catch (e) {}
+
+function saveDynasty() {
+  try { localStorage.setItem(DYNASTY_KEY, JSON.stringify(dynasty)); } catch (e) {}
+}
+
+function recordDynasty(champ, chal, r) {
+  dynasty.push({
+    t: Date.now(),
+    ch: champ.hex, chName: champ.name,
+    ca: chal.hex, caName: chal.name,
+    aWins: r.aWins, bWins: r.bWins, ties: r.ties,
+    winner: r.winner, n: r.n, secs: r.secs,
+  });
+  if (dynasty.length > 60) dynasty.splice(0, dynasty.length - 60);
+  saveDynasty();
+  renderDynasty();
+}
+
+/* 从逐场记录还原一个个「朝代」：谁在位、赢了几场、被谁赶下去 */
+function computeReigns() {
+  const reigns = [];
+  let cur = null;
+  for (const e of dynasty) {
+    if (!cur || cur.hex !== e.ch) {
+      cur = { hex: e.ch, name: e.chName, start: e.t, wins: 0, ties: 0, dethronedBy: null, current: false };
+      reigns.push(cur);
+    }
+    if (e.winner === 0) cur.wins++;
+    else if (e.winner === 1) {
+      cur.dethronedBy = { hex: e.ca, name: e.caName };
+      cur.current = false;
+      cur = { hex: e.ca, name: e.caName, start: e.t, wins: 0, ties: 0, dethronedBy: null, current: false };
+      reigns.push(cur);
+    } else cur.ties++;
+  }
+  if (cur) cur.current = true;
+  return reigns;
+}
+
+function renderDynasty() {
+  const el = document.getElementById('duelBoard');
+  if (!el) return;
+  if (!dynasty.length) {
+    el.innerHTML = '<div class="bh">王朝史 · 还没有打过一场王座战 · 按 W 发起第一战</div>';
+    return;
+  }
+  const reigns = computeReigns();
+  const changes = reigns.filter(r => r.dethronedBy).length;
+  let html = `<div class="bh">王朝史 · ${dynasty.length} 场王座战 · ${changes} 次更迭 · ${reigns.length} 位王者</div>`;
+  const preview = reigns.slice(-6).reverse();
+  for (const r of preview) {
+    const when = new Date(r.start).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    const tail = r.dethronedBy
+      ? `被「${r.dethronedBy.name}」${r.dethronedBy.hex} 击败`
+      : '★ 在位';
+    html += `<div class="mrow reign ${r.current ? 'now' : ''}"><em>${when}</em><span>「${r.name}」${r.hex} · 守擂 ${r.wins} 胜${r.ties ? ' · ' + r.ties + ' 平' : ''} · ${tail}</span></div>`;
+  }
+  html += `<div class="bh" style="margin-top:6px">最近 ${Math.min(4, dynasty.length)} 场：</div>`;
+  for (const e of dynasty.slice(-4).reverse()) {
+    const who = e.winner === 1 ? `挑战者「${e.caName}」胜` : e.winner === 0 ? `王者「${e.chName}」守擂成功` : '打平';
+    html += `<div class="mrow"><em>${e.aWins}:${e.bWins}</em><span>${who} · ${e.n} 世界 × ${e.secs}s</span></div>`;
+  }
+  el.innerHTML = html;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -3181,6 +3261,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'v' || e.key === 'V') releaseVial();
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
   else if (e.key === 'w' || e.key === 'W') { if (!duelBusy) runDuel(); }
+  else if (e.key === 'd' || e.key === 'D') toggleDuel();
   else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); if (duelOpen) toggleDuel(false); closeInspector(); }
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
@@ -3324,6 +3405,8 @@ window.__LIFE__ = {
   duel: runDuel,
   duelResult() { return duelResult; },
   toggleDuel,
+  dynasty() { return { duels: dynasty.slice(), reigns: computeReigns() }; },
+  clearDynasty() { dynasty = []; saveDynasty(); renderDynasty(); },
   replaceSeedWith,
   camTo(x, y) { cam.x = x; cam.y = y; return [cam.x, cam.y]; },
   setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },

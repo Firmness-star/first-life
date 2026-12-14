@@ -71,6 +71,7 @@
   #insp .hex span.f { color: #c9a0ff; opacity: .95; }
   #insp .hex span.d { color: #ffd76b; opacity: .95; }
   #insp .hex span.b { color: #ff8fb0; opacity: .95; }
+  #insp .hex span.s { color: #8ff0c8; opacity: .95; }
   #insp .hex span.h { color: #ffd08a; opacity: .55; }
   #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
   #insp .x:hover { opacity: 1; }
@@ -304,8 +305,8 @@ function addNutrient(x, y, amt, rad = 1) {
     3 路输出：横向、纵向、分泌 */
 const NIN = 44, NH = 10, NOUT = 3;
 const GLEN = 512;
-const TRAIT = 28;                 // 前 20 字节是性状，20~27 是继承来的「恐惧罗盘」
-const FEAR = 20;                  // 恐惧罗盘所在字节
+const TRAIT = 29;                 // 前 21 字节是性状，21~28 是继承来的「恐惧罗盘」
+const FEAR = 21;                  // 恐惧罗盘所在字节
 const BRAIN = TRAIT;              // 之后是神经权重
 const BRAIN_LEN = NH * NIN + NH + NOUT * NH + NOUT;
 const DIRS = 8;
@@ -347,7 +348,7 @@ class Genome {
       signal:  this.sl(18, 0.0, 1.0),      // 分泌警报素的倾向
       deceit:  this.sl(14, 0.0, 1.0),      // 撒谎：把「危险」喊成「有吃的」
       land:    this.sl(15, 0.0, 1.0),      // 登陆：能离开水，去岸上吃腐殖
-      stick:   this.sl(16, 0.0, 1.0),      // 黏着：和同伴抱在一起，变成多细胞
+      stick:   this.sl(20, 0.0, 1.0),      // 黏着：和同伴抱在一起，变成多细胞（独占一格，不再和咬合共用）
       warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
       // ── 第四层：继承来的「恐惧罗盘」──
       fearBase: this.fearVector(),
@@ -407,7 +408,7 @@ class Genome {
     set(13, 0.15);           // doubt：先信祖先，偶尔也会有不信的
     set(14, 0.04);           // deceit：默认诚实
     set(15, 0.02);           // land：默认离不开水
-    set(16, 0.02);           // stick：默认独居
+    set(20, 0.02);           // stick：默认独居
     for (let d = 0; d < DIRS; d++) set(FEAR + d, 0.5);   // 恐惧罗盘：出生时一片空白
 
     const { W1, B1, W2, B2 } = g.brain();
@@ -459,7 +460,7 @@ class Genome {
   static multi() {
     const g = Genome.seeded();
     const set = (i, v01) => { g.b[i] = clamp(Math.round(v01 * 255), 0, 255); };
-    set(16, 0.96);           // stick：紧紧抱住同伴
+    set(20, 0.96);           // stick：紧紧抱住同伴
     set(2, 0.30);            // speed
     set(3, 0.50);            // sense
     set(4, 1.10);            // eat
@@ -662,7 +663,11 @@ class Cell {
     const gx = (this.x / GS) | 0, gy = (this.y / GS) | 0;
     const idx = (((gy % GH) + GH) % GH) * GW + (((gx % GW) + GW) % GW);
     const local = field[idx];
-    const take = Math.min(local, local * p.eat * 1.15 * dt);
+    // 同种相争：身边同类的密度越高，这一口吃得越亏
+    // （异种之间只共用同一张食物网，没有额外的挤压——所以稀有的形态有优势）
+    const kin = (this.sp && this.sp.grid) ? this.sp.grid[idx] : 0;
+    const kinPen = 1 / (1 + 0.10 * Math.max(0, kin - 1));
+    const take = Math.min(local, local * p.eat * 1.15 * kinPen * dt);
     field[idx] -= take;
     // 在岸上吃，会把地力一起吃掉——吃得越狠，这块地越快变成旱地
     if (landMap[idx] > 0.5) soil[idx] = Math.max(0, soil[idx] - take * CFG.soilBite);
@@ -1024,6 +1029,10 @@ function step(dt) {
   }
   stepField(dt);
   stepSig(dt);
+
+  // 物种聚类：每 2 秒重分一次「它是什么」
+  speciesTimer += dt;
+  if (speciesTimer > 2) { speciesTimer = 0; reclusterSpecies(); }
 
   // 生命密度场：让每个个体都能「闻」到附近有多少同类
   bioField.fill(0);
@@ -1683,7 +1692,7 @@ function renderInspector() {
 
   let hex = '';
   for (let i = 0; i < GLEN; i++) {
-    const cls = i === 14 ? 'b' : i === 13 ? 'd' : i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
+    const cls = i === 14 ? 'b' : i === 13 ? 'd' : i === 20 ? 's' : i < 20 ? 't' : i < FEAR + DIRS ? 'f' : '';
     hex += byteSpan(c.gen.b[i], cls);
     if ((i + 1) % 16 === 0) hex += '<br>';
   }
@@ -1702,6 +1711,8 @@ function renderInspector() {
 <div class="row"><i>分泌</i><span>${p.signal.toFixed(2)}</span></div>
 <div class="row"><i>突变率</i><span>${p.mut.toFixed(3)}</span></div>
 <div class="row"><i>撒谎</i><span style="color:${p.deceit > 0.52 ? '#ff8fb0' : '#7fffdc'}">${(p.deceit * 100).toFixed(0)}%</span></div>
+<div class="row"><i>黏着</i><span style="color:${p.stick > 0.55 ? '#8ff0c8' : '#7fffdc'}">${(p.stick * 100).toFixed(0)}%</span></div>
+<div class="row"><i>登陆</i><span style="color:${p.land > 0.5 ? '#ffe6a8' : '#7fffdc'}">${(p.land * 100).toFixed(0)}%</span></div>
 <div class="row"><i>怀疑</i><span style="color:#ffd76b">${(c.doubt * 100).toFixed(0)}%${c.broke ? ` · 亲手破除 ${c.broke} 条传说` : ''}</span></div>
 <div class="sec">
   <div class="t">恐惧罗盘 · 这一生 / 祖先</div>
@@ -1711,7 +1722,7 @@ function renderInspector() {
 <div class="sec">
   <div class="t">染色体 · ${GLEN} 字节</div>
   <div class="hex">${hex}</div>
-  <div class="note">绿色 = 性状，紫色 = 继承来的恐惧，黄色 = 怀疑，粉色 = 撒谎，其余 = 44→10→3 的神经网络权重</div>
+  <div class="note">绿色 = 性状，紫色 = 继承来的恐惧，黄色 = 怀疑，粉色 = 撒谎，浅青 = 黏着（多细胞），其余 = 44→10→3 的神经网络权重</div>
 </div>`;
   const x = document.getElementById('inspx');
   if (x) x.addEventListener('click', closeInspector);
@@ -1727,6 +1738,82 @@ function bareFrac() {
   let b = 0, n = 0;
   for (let i = 0; i < NCELL; i++) { if (landMap[i] < 0.5) continue; n++; if (soil[i] < 0.3) b++; }
   return n ? b / n : 0;
+}
+
+/* ── 物种：按「它是什么」在表型空间里聚类，不是按血统 ── */
+const species = [];
+let speciesTimer = 0;
+let speciesEstablished = 0;
+let sawSpecies = false;
+
+function markerOf(c) {
+  // 三个维度：怎么吃、在哪活、是否抱团（归一化到同一个尺度）
+  return [c.p.bite * 1.6, c.p.land * 1.2, c.p.stick * 1.4];
+}
+function speciesName(cx, cy, cz) {
+  const bite = cx / 1.6, land = cy / 1.2, stick = cz / 1.4;
+  const pre = land > 0.55 ? '陆生' : '';
+  const body = bite > 0.28 ? '掠食者' : (stick > 0.55 ? '群体' : '藻食者');
+  return pre + body;
+}
+function reclusterSpecies() {
+  const R = 0.5;
+  for (const sp of species) { sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; }
+  const free = [];
+  for (const c of cells) {
+    const m = markerOf(c);
+    let best = null, bd = R;
+    for (const sp of species) {
+      const d = Math.hypot(m[0] - sp.cx, m[1] - sp.cy, m[2] - sp.cz);
+      if (d < bd) { bd = d; best = sp; }
+    }
+    if (best) {
+      c.sp = best; best.n++; best.sx += m[0]; best.sy += m[1]; best.sz += m[2];
+    } else { c.sp = null; free.push(c); }
+  }
+  // 没归属的个体：只有成群的（>=6 只）才算一个新物种，落单的突变先不算
+  while (free.length) {
+    const seedC = free.pop();
+    const sm = markerOf(seedC);
+    const group = [seedC];
+    for (let i = free.length - 1; i >= 0; i--) {
+      const mm = markerOf(free[i]);
+      if (Math.hypot(mm[0] - sm[0], mm[1] - sm[1], mm[2] - sm[2]) < R) group.push(free.splice(i, 1)[0]);
+    }
+    if (group.length >= 6) {
+      let sx = 0, sy = 0, sz = 0;
+      for (const c of group) { const mm = markerOf(c); sx += mm[0]; sy += mm[1]; sz += mm[2]; }
+      const sp = { cx: sx / group.length, cy: sy / group.length, cz: sz / group.length,
+                   n: group.length, sx, sy, sz, grid: new Float32Array(NCELL), born: simTime, est: 0 };
+      sp.name = speciesName(sp.cx, sp.cy, sp.cz);
+      for (const c of group) c.sp = sp;
+      species.push(sp);
+    }
+  }
+  for (const sp of species) {
+    if (sp.n > 0) { sp.cx = sp.sx / sp.n; sp.cy = sp.sy / sp.n; sp.cz = sp.sz / sp.n; }
+    sp.est = sp.n >= 8 ? 1 : 0;
+  }
+  for (let i = species.length - 1; i >= 0; i--) if (species[i].n === 0) species.splice(i, 1);
+
+  // 同种密度网格（供「同种相争」用）
+  for (const sp of species) sp.grid.fill(0);
+  for (const c of cells) {
+    if (!c.sp) continue;
+    const gx = (c.x / GS) | 0, gy = (c.y / GS) | 0;
+    const idx = (((gy % GH) + GH) % GH) * GW + (((gx % GW) + GW) % GW);
+    c.sp.grid[idx]++;
+  }
+  const est = species.filter(s => s.est === 1).length;
+  if (est > speciesEstablished) {
+    const top = species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0];
+    speciesEstablished = est;
+    log(`第 ${est} 个物种分化出来了 · ${top ? top.name : '生命'}`);
+    sawSpecies = true;
+  } else if (est < speciesEstablished) {
+    speciesEstablished = est;
+    log('物种数退回 ' + est + ' · 有一支没能活下来');
+  }
 }
 
 function updateHUD() {
@@ -1764,6 +1851,9 @@ function updateHUD() {
   let bonded = 0;
   for (const c of cells) if (c.p.stick > 0.55 && c.bonded > 0) bonded++;
   const clusters = Math.round(bonded / 2);
+  // 物种：按表型聚类后的「种」，只有成群的才算
+  const spList = species.filter(s => s.est === 1).sort((a, b) => b.n - a.n);
+  const spTop = spList.length ? spList[0] : null;
   // 登陆者：真正踩着岸在岸上活着的（不只是一个 land 基因）
   let landers = 0;
   for (const c of cells) if (onLand(c.x, c.y)) landers++;
@@ -1811,6 +1901,7 @@ function updateHUD() {
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
 <div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地 ${(landR / CFG.islandR * landR / CFG.islandR * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
+<div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
 <div><span class="k">登陆者</span><b style="color:#ffe6a8">${landers}</b> <span style="opacity:.4">离开了水</span></div>
 <div><span class="k">怀疑</span><b style="color:#ffd76b">${(dAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最高 ${(dTop * 100).toFixed(0)}% · 已破除 ${legendsBroken} 条传说</span></div>
@@ -1918,6 +2009,7 @@ function reset() {
   seaLevel = 0;
   glacialCycles = 0;
   sawHighStand = false;
+  species.length = 0; speciesTimer = 0; speciesEstablished = 0; sawSpecies = false;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -2031,7 +2123,13 @@ window.__LIFE__ = {
       bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
       landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
+      species: species.filter(s => s.est === 1).length,
+      speciesTop: +((species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0]?.n || 0) / Math.max(1, pop)).toFixed(3),
     };
+  },
+  speciesList() {
+    return species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)
+      .map(s => ({ name: s.name, n: s.n, bite: +(s.cx / 1.6).toFixed(2), land: +(s.cy / 1.2).toFixed(2), stick: +(s.cz / 1.4).toFixed(2) }));
   },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */
   culture() {

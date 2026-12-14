@@ -133,6 +133,7 @@ const CFG = {
   deepR: 1150,       // 到这里光基本没了
   landFood: 6.0,     // 岸上腐殖的再生倍率
   landDrain: 7.0,    // 上岸后每秒失水（干燥的代价）
+  soilBite: 0.45,    // 在岸上吃一口，会把多少地力带走
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -144,6 +145,8 @@ const sig = new Float32Array(NCELL);
 const sigTmp = new Float32Array(NCELL);
 /* 第三张场：生命密度（每步重建，用来让个体「闻」到同类） */
 const bioField = new Float32Array(NCELL);
+/* 地力（soil）：岸上的腐殖不是无限的，被吃穿的地方会变成灰白的旱地 */
+const soil = new Float32Array(NCELL);
 /* 第四、第五张：光照图与陆地掩膜（静态，用来分出浅滩 / 深渊 / 岸） */
 const lightMap = new Float32Array(NCELL);
 const landMap = new Float32Array(NCELL);
@@ -193,6 +196,7 @@ function initTerrain() {
       const i = gy * GW + gx;
       lightMap[i] = clamp(1 - (d - CFG.shallowR) / (CFG.deepR - CFG.shallowR), 0.26, 1);
       landMap[i] = d < CFG.islandR ? 1 : 0;
+      soil[i] = landMap[i];
     }
   }
 }
@@ -633,6 +637,8 @@ class Cell {
     const local = field[idx];
     const take = Math.min(local, local * p.eat * 1.15 * dt);
     field[idx] -= take;
+    // 在岸上吃，会把地力一起吃掉——吃得越狠，这块地越快变成旱地
+    if (landMap[idx] > 0.5) soil[idx] = Math.max(0, soil[idx] - take * CFG.soilBite);
     this.eaten += take;
     const gain = take * CFG.energyPerNutrient * p.eff;
     this.energy += gain;
@@ -833,7 +839,7 @@ let watchCell = null;
 let extinctionTimer = 0;
 let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
 let legendMatch = 100;
-let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false;
+let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -867,8 +873,10 @@ function stepField(dt) {
   for (let i = 0; i < NCELL; i++) {
     const f = field[i];
     // 浅滩有光，藻长得快；深渊只有从上面沉下来的东西；岸上堆的是腐殖
-    const grow = g * (0.35 + lightMap[i] * 1.15) * (1 + landMap[i] * CFG.landFood);
+    // 岸上的再生要乘「地力」：吃秃了的地，长不出东西了
+    const grow = g * (0.35 + lightMap[i] * 1.15) * (1 + landMap[i] * CFG.landFood * soil[i]);
     field[i] = f + grow * (1 - f) * (0.30 + f * f);
+    if (landMap[i] > 0.5 && soil[i] < 1) soil[i] += 0.005 * dt * (1 - soil[i]);
   }
 
   if (Math.random() < CFG.bloom * dt) {
@@ -1194,6 +1202,25 @@ function paintMem() {
 }
 
 /* 把营养场画到 1/3 分辨率的离屏画布，再一次性放大贴回主画布（省填充率） */
+/* 旱地：岸上被吃穿的地方，画成灰白的碱壳 */
+const lcv = document.createElement('canvas');
+lcv.width = GW; lcv.height = GH;
+const lctx = lcv.getContext('2d');
+const limg = lctx.createImageData(GW, GH);
+function paintLand() {
+  const d = limg.data;
+  for (let i = 0; i < NCELL; i++) {
+    const o = i * 4;
+    if (landMap[i] < 0.5) { d[o + 3] = 0; continue; }
+    const bare = clamp((1 - soil[i]) * 1.25, 0, 1);
+    d[o]     = 112;
+    d[o + 1] = 103;
+    d[o + 2] = 90;
+    d[o + 3] = (bare * 178) | 0;
+  }
+  lctx.putImageData(limg, 0, 0);
+}
+
 const fcv2 = document.createElement('canvas');
 const f2ctx = fcv2.getContext('2d');
 function blitField(scale) {
@@ -1393,6 +1420,7 @@ function draw(t) {
   paintField();
   paintSig();
   paintMem();
+  paintLand();
   blitField(scale);
   const p3 = performance.now();
 
@@ -1405,7 +1433,7 @@ function draw(t) {
   {
     const ix = cam.x + wrapD(ISLAND_C - cam.x);
     const iy = cam.y + wrapD(ISLAND_C - cam.y);
-    if (Math.abs(ix - cam.x) < lastView && Math.abs(iy - cam.y) < lastView) {
+    if (Math.abs(ix - cam.x) < lastView + CFG.islandR && Math.abs(iy - cam.y) < lastView + CFG.islandR) {
       const g = ctx.createRadialGradient(ix, iy, CFG.islandR * 0.2, ix, iy, CFG.islandR * 1.35);
       g.addColorStop(0, 'rgba(46,40,30,1)');
       g.addColorStop(0.62, 'rgba(30,26,20,1)');
@@ -1420,6 +1448,14 @@ function draw(t) {
       ctx.strokeStyle = 'rgba(120,190,170,0.14)';
       ctx.lineWidth = 8;
       ctx.beginPath(); ctx.arc(ix, iy, CFG.islandR + 6, 0, TAU); ctx.stroke();
+      // 旱地：被吃穿的地方浮出灰白的碱壳
+      ctx.imageSmoothingEnabled = true;
+      const tcx = Math.round(cam.x / CFG.world), tcy = Math.round(cam.y / CFG.world);
+      for (let ky = -1; ky <= 1; ky++) {
+        for (let kx = -1; kx <= 1; kx++) {
+          ctx.drawImage(lcv, (tcx + kx) * CFG.world, (tcy + ky) * CFG.world, CFG.world, CFG.world);
+        }
+      }
     }
   }
 
@@ -1634,6 +1670,18 @@ function renderInspector() {
   if (x) x.addEventListener('click', closeInspector);
 }
 
+/* 地力的两个全局量：岸边还剩多少、已经被吃穿多少 */
+function soilMean() {
+  let s = 0, n = 0;
+  for (let i = 0; i < NCELL; i++) { if (landMap[i] < 0.5) continue; s += soil[i]; n++; }
+  return n ? s / n : 1;
+}
+function bareFrac() {
+  let b = 0, n = 0;
+  for (let i = 0; i < NCELL; i++) { if (landMap[i] < 0.5) continue; n++; if (soil[i] < 0.3) b++; }
+  return n ? b / n : 0;
+}
+
 function updateHUD() {
   const w = watchCell;
   const avgR = pop ? (cells.reduce((s, c) => s + c.r, 0) / pop) : 0;
@@ -1655,6 +1703,15 @@ function updateHUD() {
   let dSum = 0, dTop = 0;
   for (const c of cells) { dSum += c.doubt; if (c.doubt > dTop) dTop = c.doubt; }
   const dAvg = pop ? dSum / pop : 0;
+  // 地力：岸上还剩多少腐殖，已经被吃穿了多少
+  let soilSum = 0, landN = 0, bareN = 0;
+  for (let i = 0; i < NCELL; i++) {
+    if (landMap[i] < 0.5) continue;
+    landN++; soilSum += soil[i];
+    if (soil[i] < 0.3) bareN++;
+  }
+  const soilMean = landN ? soilSum / landN : 1;
+  const bare = landN ? bareN / landN : 0;
   // 多细胞：黏在一起的个体算「已经在群体里」
   let bonded = 0;
   for (const c of cells) if (c.p.stick > 0.55 && c.bonded > 0) bonded++;
@@ -1704,6 +1761,7 @@ function updateHUD() {
 <div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
 <div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
+<div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
 <div><span class="k">登陆者</span><b style="color:#ffe6a8">${landers}</b> <span style="opacity:.4">离开了水</span></div>
 <div><span class="k">怀疑</span><b style="color:#ffd76b">${(dAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最高 ${(dTop * 100).toFixed(0)}% · 已破除 ${legendsBroken} 条传说</span></div>
@@ -1806,6 +1864,7 @@ function reset() {
   sawGround = false;
   sawLander = false;
   sawMulti = false;
+  sawBare = false;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -1913,6 +1972,10 @@ window.__LIFE__ = {
       bait: +(-baitLow).toFixed(3),
       legendsBroken,
       legendMatch,
+      landers: cells.filter(c => onLand(c.x, c.y)).length,
+      soil: +soilMean().toFixed(3),
+      bare: +bareFrac().toFixed(3),
+      bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
     };
   },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */

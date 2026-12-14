@@ -400,6 +400,21 @@ class Genome {
     }
   }
 
+  /* 「用进废退」：这一生真正用过的策略，会轻轻写进孩子的染色体
+     —— 常年静息 → 静息输出的初始偏置被抬高；常年撒谎 → deceit 位被推高；
+        杀过猎物 → bite 被推高；不用的能力慢慢退回去 */
+  writeUse(cell) {
+    const B2_3 = BRAIN + NH * NIN + NH + NOUT * NH + 3;   // 静息输出的偏置字节
+    // 静息
+    const b2 = (this.b[B2_3] / 255) * 2 - 1;
+    const nb2 = clamp(b2 + (cell.restAvg - 0.12) * 0.10, -1, 1);
+    this.b[B2_3] = clamp(Math.round((nb2 + 1) / 2 * 255), 0, 255);
+    // 撒谎
+    this.b[14] = Math.round(clamp(this.b[14] / 255 + (cell.lieAvg - 0.10) * 0.035, 0, 1) * 255);
+    // 猎食
+    this.b[16] = Math.round(clamp(this.b[16] / 255 + (cell.eaten > 0 ? Math.min(0.03, 0.0025 * cell.eaten) : -0.006), 0, 1) * 255);
+  }
+
   brain() {
     const W1 = new Float32Array(NH * NIN), B1 = new Float32Array(NH);
     const W2 = new Float32Array(NOUT * NH), B2 = new Float32Array(NOUT);
@@ -619,6 +634,7 @@ class Cell {
     this.divideFlash = 0;
     this.biteFlash = 0;
     this.restAvg = 0;
+    this.lieAvg = 0;
     this.hurt = 0;
     this.near = null;
     this.eaten = 0;
@@ -789,6 +805,9 @@ class Cell {
     // 会撒谎的人，身体会一直往外渗「诱饵素」，不需要脑子同意
     const bait = p.deceit > 0.52 ? (p.deceit - 0.52) * 1.8 : 0;
     const emit = Math.max(Math.max(0, this.out[2]) * p.signal, bait);
+    // 撒谎的「用进废退」：一生里有多少时间真的在撒
+    const lying = (p.deceit > 0.52 && emit > 0.02) ? 1 : 0;
+    this.lieAvg += (lying - this.lieAvg) * Math.min(1, dt * 0.4);
     if (emit > 0.02) {
       // 会撒谎的人喊的是反话：告诉别人「这里安全」，把同类引到自己身上
       const sgn = p.deceit > 0.52 ? -1 : 1;
@@ -894,6 +913,12 @@ class Cell {
     gen.writeFear(this.fear, 0.78 * (1 - 0.55 * this.doubt));
     // 怀疑自己也写回染色体（拉马克式：这一辈子的态度会稍微改变下一代）
     gen.b[13] = clamp(Math.round((this.doubt * 0.72 + this.p.doubt * 0.28) * 255), 0, 255);
+    // 用过的策略回写：学来的，下一代一出生就带着一点
+    gen.writeUse(this);
+    if (!sawLamarck && (this.restAvg > 0.5 || this.lieAvg > 0.4 || this.eaten > 1)) {
+      sawLamarck = true;
+      log('学会的事开始写进染色体 · 用过的本事，孩子一出生就会一点');
+    }
     const ang = rnd(0, TAU), d = childR * 1.4;
     const cx = (this.x + Math.cos(ang) * d + CFG.world) % CFG.world;
     const cy = (this.y + Math.sin(ang) * d + CFG.world) % CFG.world;
@@ -953,7 +978,7 @@ let watchCell = null;
 let extinctionTimer = 0;
 let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
 let legendMatch = 100;
-let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false, sawRest = false;
+let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false, sawRest = false, sawLamarck = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -1810,6 +1835,7 @@ function renderInspector() {
 <div class="row"><i>登陆</i><span style="color:${p.land > 0.5 ? '#ffe6a8' : '#7fffdc'}">${(p.land * 100).toFixed(0)}%</span></div>
 <div class="row"><i>内共生</i><span style="color:${p.endo > 0.25 ? '#c8f06a' : '#7fffdc'}">${(p.endo * 100).toFixed(0)}%</span></div>
 <div class="row"><i>怀疑</i><span style="color:#ffd76b">${(c.doubt * 100).toFixed(0)}%${c.broke ? ` · 亲手破除 ${c.broke} 条传说` : ''}</span></div>
+<div class="row"><i>用过的策略</i><span>静息 ${(c.restAvg * 100).toFixed(0)}% · 撒谎 ${(c.lieAvg * 100).toFixed(0)}% · 猎获 ${c.eaten.toFixed(1)}　<span style="opacity:.5">写回染色体</span></span></div>
 <div class="sec">
   <div class="t">此刻在想 · 隐藏层 ${NH}</div>
   <div class="hb">${Array.from(c.hid, v => `<i style="height:${Math.round((v + 1) * 50)}%"></i>`).join('')}</div>
@@ -2383,7 +2409,7 @@ function reset() {
   sawMulti = false;
   sawBare = false;
   sawSea = false;
-  sawEndo = false; sawRest = false;
+  sawEndo = false; sawRest = false; sawLamarck = false;
   seaLevel = 0;
   glacialCycles = 0;
   sawHighStand = false;
@@ -2514,6 +2540,7 @@ window.__LIFE__ = {
       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
       resting: cells.filter(c => c.out[3] > 0.5).length,
+      lamarck: sawLamarck,
       species: species.filter(s => s.est === 1).length,
       speciesTop: +((species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0]?.n || 0) / Math.max(1, pop)).toFixed(3),
     };

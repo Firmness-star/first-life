@@ -136,6 +136,8 @@ const CFG = {
   landDrain: 7.0,    // 上岸后每秒失水（干燥的代价）
   soilBite: 0.45,    // 在岸上吃一口，会把多少地力带走
   seaStart: 150,     // 第几秒开始涨水
+  cyclePeriod: 300,  // 一轮冰期多少秒（涨满 + 退尽）
+  seaAmp: 0.72,      // 海平面最高能涨到多少（0~1）
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -193,6 +195,8 @@ function worldDist(x, y) {
 /* 现在这块陆地会沉：landR 是实时的岸线半径，海涨它就退 */
 let landR = CFG.islandR;
 let seaLevel = 0;
+let glacialCycles = 0;
+let sawHighStand = false;
 function initTerrain() {
   landR = CFG.islandR;
   for (let gy = 0; gy < GH; gy++) {
@@ -217,6 +221,7 @@ function rebuildCoast() {
       const isLand = worldDist(px, py) < landR;
       landMap[i] = isLand ? 1 : 0;
       if (wasLand && !isLand) soil[i] = 0;      // 这一格连同它的地力一起沉了
+      if (!wasLand && isLand) { soil[i] = 0.10; field[i] = Math.min(field[i], 0.06); }   // 新露出来的地只是光石头
     }
   }
 }
@@ -470,8 +475,8 @@ class Genome {
     set(15, 0.94);           // land：离开水
     set(2, 0.35);            // speed：在岸上不需要游得很快
     set(3, 0.55);            // sense
-    set(4, 1.20);            // eat：腐殖很浓
-    set(5, 1.30);            // eff
+    set(4, 1.04);            // eat
+    set(5, 1.05);            // eff
     set(7, 42 / 360);        // hue：偏土黄
     return g;
   }
@@ -618,8 +623,10 @@ class Cell {
     this.think();
 
     // 运动
-    const tvx = this.out[0] * p.speed * 62;
-    const tvy = this.out[1] * p.speed * 62;
+    // 两栖的代价：上了岸的身体在水里笨，在水里的身体在岸上笨
+    const amphi = onLand(this.x, this.y) ? 0.78 + 0.32 * p.land : 1 - 0.30 * p.land;
+    const tvx = this.out[0] * p.speed * 62 * amphi;
+    const tvy = this.out[1] * p.speed * 62 * amphi;
     const ease = 1 - Math.pow(0.02, dt);
     this.vx = lerp(this.vx, tvx, ease);
     this.vy = lerp(this.vy, tvy, ease);
@@ -998,13 +1005,22 @@ function nearestNeighbor(c) {
 
 function step(dt) {
   simTime += dt;
-  // 海平面：过了两分钟，水开始涨。岸一年年往后退
+  // 海平面：冰期旋回——不是一路淹，是涨了又退、退了又涨
   if (simTime > CFG.seaStart) {
     const prev = landR;
-    const rate = 0.62 / Math.max(0.35, 1 - seaLevel * 0.55);   // 越涨越快
-    seaLevel = Math.min(0.68, seaLevel + (dt * rate) / CFG.islandR);
+    const phase = ((simTime - CFG.seaStart) / CFG.cyclePeriod) * TAU;
+    seaLevel = CFG.seaAmp * (1 - Math.cos(phase)) * 0.5;      // 0 → 0.72 → 0 → 0.72
+    const cyc = Math.floor((simTime - CFG.seaStart) / CFG.cyclePeriod);
+    if (cyc > glacialCycles) {
+      glacialCycles = cyc;
+      log('冰期第 ' + (cyc + 1) + ' 轮开始 · 海退到了最低');
+    }
     landR = CFG.islandR * (1 - 0.9 * seaLevel);
     if (Math.abs(landR - prev) > 1.5) rebuildCoast();
+    if (!sawHighStand && seaLevel > CFG.seaAmp * 0.93) {
+      sawHighStand = true;
+      log('海涨到了最高 · 岛只剩下中间一小块');
+    }
   }
   stepField(dt);
   stepSig(dt);
@@ -1734,6 +1750,7 @@ function updateHUD() {
   let dSum = 0, dTop = 0;
   for (const c of cells) { dSum += c.doubt; if (c.doubt > dTop) dTop = c.doubt; }
   const dAvg = pop ? dSum / pop : 0;
+  const seaRising = simTime > CFG.seaStart && Math.sin(((simTime - CFG.seaStart) / CFG.cyclePeriod) * TAU) > 0;
   // 地力：岸上还剩多少腐殖，已经被吃穿了多少
   let soilSum = 0, landN = 0, bareN = 0;
   for (let i = 0; i < NCELL; i++) {
@@ -1792,7 +1809,7 @@ function updateHUD() {
 <div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
 <div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
-<div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地 ${(landR / CFG.islandR * landR / CFG.islandR * 100).toFixed(0)}%</span></div>
+<div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地 ${(landR / CFG.islandR * landR / CFG.islandR * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
 <div><span class="k">登陆者</span><b style="color:#ffe6a8">${landers}</b> <span style="opacity:.4">离开了水</span></div>
@@ -1899,6 +1916,8 @@ function reset() {
   sawBare = false;
   sawSea = false;
   seaLevel = 0;
+  glacialCycles = 0;
+  sawHighStand = false;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -2010,6 +2029,8 @@ window.__LIFE__ = {
       soil: +soilMean().toFixed(3),
       bare: +bareFrac().toFixed(3),
       bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
+      landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
+      sea: +seaLevel.toFixed(3), cycles: glacialCycles,
     };
   },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */

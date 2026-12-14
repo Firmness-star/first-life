@@ -1538,7 +1538,7 @@ function drawCell(c, t) {
   // 咬合：一道从自己伸向猎物的獠牙
   if (c.biteFlash > 0.05 && c.near && c.near.other.alive) {
     const o = c.near.other, d = Math.max(1, c.near.dist);
-    const ux = (o.x - c.x) / d, uy = (o.y - c.y) / d;
+    const ux = wrapD(o.x - c.x) / d, uy = wrapD(o.y - c.y) / d;
     ctx.globalCompositeOperation = 'lighter';
     ctx.strokeStyle = `hsla(18, 100%, 72%, ${c.biteFlash * 0.9})`;
     ctx.lineWidth = Math.max(0.6, R * 0.16);

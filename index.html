@@ -72,7 +72,11 @@
   #insp .hex span.d { color: #ffd76b; opacity: .95; }
   #insp .hex span.b { color: #ff8fb0; opacity: .95; }
  #insp .hex span.s { color: #8ff0c8; opacity: .95; }
- #insp .hex span.p { color: #c8f06a; opacity: .95; }
+  #insp .hex span.p { color: #c8f06a; opacity: .95; }
+  #insp .hb { display: flex; gap: 3px; align-items: flex-end; height: 30px; margin-top: 4px; }
+  #insp .hb i { flex: 1; display: block; min-height: 1px; border-radius: 1px;
+                background: linear-gradient(180deg, #a8e0ff, #4a7fd0); }
+  #insp .ob { display: flex; gap: 10px; margin-top: 6px; font-size: 9.5px; color: #a9d8e8; }
   #insp .hex span.h { color: #ffd08a; opacity: .55; }
   #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
   #insp .x:hover { opacity: 1; }
@@ -305,8 +309,8 @@ function addNutrient(x, y, amt, rad = 1) {
    ═══════════════════════════════════════════════════════════════ */
 /* 44 路输入：8 方向 × (营养 / 同类 / 警报素 / 骸骨 / 继承来的恐惧) + 能量 / 年龄 / 半径 / 邻居相对体积
     3 路输出：横向、纵向、分泌 */
-const NIN = 44, NH = 10, NOUT = 3;
-const GLEN = 512;
+const NIN = 44, NH = 10, NOUT = 4;
+const GLEN = 640;   // 30(性状+恐惧) + 494(4 输出脑) = 524，留余量
 const TRAIT = 30;                 // 前 22 字节是性状，22~29 是继承来的「恐惧罗盘」
 const FEAR = 22;                  // 恐惧罗盘所在字节
 const BRAIN = TRAIT;              // 之后是神经权重
@@ -444,6 +448,9 @@ class Genome {
     W2[0 * NH + 5] = 1.0; W2[1 * NH + 6] = 1.0;
     W2[0 * NH + 8] = 1.1; W2[1 * NH + 9] = 1.1;
     W2[2 * NH + 0] = -1.6;                       // 默认闭嘴：不随便分泌
+    // 第四路输出「静息」：累了（能量低）就想停下来。这是手写的一条本能，之后交给选择改
+    W1[7 * NIN + DIRS * 5] = -0.9;               // 能量越低 → 单元 7 越亮
+    W2[3 * NH + 7] = 1.1;                        // → 静息
     for (let o = 0; o < NOUT; o++) B2[o] = 0;
 
     return Genome.writeBrain(g, { W1, B1, W2, B2 });
@@ -642,8 +649,11 @@ class Cell {
     // 运动
     // 两栖的代价：上了岸的身体在水里笨，在水里的身体在岸上笨
     const amphi = onLand(this.x, this.y) ? 0.78 + 0.32 * p.land : 1 - 0.30 * p.land;
-    const tvx = this.out[0] * p.speed * 62 * amphi;
-    const tvy = this.out[1] * p.speed * 62 * amphi;
+    // 第四路输出：静息。想停就停——游得慢、烧得少
+    const rest = Math.max(0, this.out[3]);
+    if (rest > 0.8 && !sawRest) { sawRest = true; log('有生命学会了停下来 · 松开油门，把自己烧得慢一点'); }
+    const tvx = this.out[0] * p.speed * 62 * amphi * (1 - 0.55 * rest);
+    const tvy = this.out[1] * p.speed * 62 * amphi * (1 - 0.55 * rest);
     const ease = 1 - Math.pow(0.02, dt);
     this.vx = lerp(this.vx, tvx, ease);
     this.vy = lerp(this.vy, tvy, ease);
@@ -700,7 +710,7 @@ class Cell {
     // 怀疑是有成本的：不肯听话的人要多走很多冤枉路
     const base = (0.45 + this.r * 0.70 + p.bite * 0.45 + this.r * 0.12 * this.doubt) / p.eff;
     const move = (this.vx * this.vx + this.vy * this.vy) * 0.0035;
-    this.energy -= (base + move) * dt;
+    this.energy -= (base + move) * (1 - 0.28 * rest) * dt;
     if (this.energy > 120) this.energy = 120;   // 能量溢出即散热
 
     // ── 咬：只有比别人大、比别人狠，才咬得动 ──
@@ -902,7 +912,7 @@ let watchCell = null;
 let extinctionTimer = 0;
 let sawPredator = false, sawGround = false, sawCulture = false, sawStale = false;
 let legendMatch = 100;
-let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false;
+let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false, sawRest = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0 };
@@ -1760,6 +1770,16 @@ function renderInspector() {
 <div class="row"><i>内共生</i><span style="color:${p.endo > 0.25 ? '#c8f06a' : '#7fffdc'}">${(p.endo * 100).toFixed(0)}%</span></div>
 <div class="row"><i>怀疑</i><span style="color:#ffd76b">${(c.doubt * 100).toFixed(0)}%${c.broke ? ` · 亲手破除 ${c.broke} 条传说` : ''}</span></div>
 <div class="sec">
+  <div class="t">此刻在想 · 隐藏层 ${NH}</div>
+  <div class="hb">${Array.from(c.hid, v => `<i style="height:${Math.round((v + 1) * 50)}%"></i>`).join('')}</div>
+  <div class="ob">
+    <span>游x ${c.out[0].toFixed(2)}</span>
+    <span>游y ${c.out[1].toFixed(2)}</span>
+    <span>分泌 ${c.out[2].toFixed(2)}</span>
+    <span style="color:${c.out[3] > 0.3 ? '#ffd76b' : '#a9d8e8'}">静息 ${c.out[3].toFixed(2)}</span>
+  </div>
+</div>
+<div class="sec">
   <div class="t">恐惧罗盘 · 这一生 / 祖先</div>
   <div class="cmp">${bars}</div>
   <div class="cmpx">${cmpX}</div>
@@ -1910,6 +1930,9 @@ function updateHUD() {
   // 内共生：体内住着光合体、能靠光活着的
   let photoN = 0;
   for (const c of cells) if (c.p.endo > 0.25) photoN++;
+  // 静息：此刻正在「停下来省着过」的个体
+  let restN = 0;
+  for (const c of cells) if (c.out[3] > 0.5) restN++;
   // 登陆者：真正踩着岸在岸上活着的（不只是一个 land 基因）
   let landers = 0;
   for (const c of cells) if (onLand(c.x, c.y)) landers++;
@@ -1960,6 +1983,7 @@ function updateHUD() {
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
 <div><span class="k">内共生</span><b style="color:#c8f06a">${photoN}</b> <span style="opacity:.4">体内住着吃光的</span></div>
+<div><span class="k">静息</span><b style="color:#8ad4ff">${restN}</b> <span style="opacity:.4">此刻停下来省着过</span></div>
 <div><span class="k">登陆者</span><b style="color:#ffe6a8">${landers}</b> <span style="opacity:.4">离开了水</span></div>
 <div><span class="k">怀疑</span><b style="color:#ffd76b">${(dAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最高 ${(dTop * 100).toFixed(0)}% · 已破除 ${legendsBroken} 条传说</span></div>
 <div><span class="k">最古老</span>${w ? `${w.age.toFixed(1)}s · G${w.generation}` : '—'}</div>
@@ -2083,7 +2107,7 @@ function reset() {
   sawMulti = false;
   sawBare = false;
   sawSea = false;
-  sawEndo = false;
+  sawEndo = false; sawRest = false;
   seaLevel = 0;
   glacialCycles = 0;
   sawHighStand = false;
@@ -2204,6 +2228,7 @@ window.__LIFE__ = {
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
+      resting: cells.filter(c => c.out[3] > 0.5).length,
       species: species.filter(s => s.est === 1).length,
       speciesTop: +((species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0]?.n || 0) / Math.max(1, pop)).toFixed(3),
     };

@@ -126,7 +126,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· S 存档 · O 读档 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -138,6 +138,7 @@
   <div class="cl" id="chronList"></div>
   <div class="tl" id="chronLg"></div>
 </div>
+<input type="file" id="saveFile" accept=".json,application/json" style="display:none">
 <div id="title">
   <div class="in">
     <h1>第一生命</h1>
@@ -1063,6 +1064,147 @@ function exportChronicle() {
   a.download = `first-life-chronicle-${Date.now()}.txt`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   7 · 存档与读档：整片海序列化，关掉页面世界也不结束
+   ═══════════════════════════════════════════════════════════════ */
+const SAVE_KEY = 'firstLife.world.v21';
+const SAVE_VER = 21;
+let lastAutoSave = 0;
+
+function b64u8(u8) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < u8.length; i += chunk) s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+  return btoa(s);
+}
+function b64f32(f) { return b64u8(new Uint8Array(f.buffer, f.byteOffset, f.byteLength)); }
+function unb64(str) {
+  const bin = atob(str);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+function unb64f32(str) { return new Float32Array(unb64(str).buffer); }
+
+function serializeWorld() {
+  return {
+    ver: SAVE_VER, t: simTime, uid, births, deaths, maxGeneration,
+    deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey },
+    flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
+             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand },
+    legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
+    field: b64f32(field), sig: b64f32(sig), bioField: b64f32(bioField), soil: b64f32(soil), mem: b64f32(mem),
+    ancestorBrain: ancestorBrain ? { W1: b64f32(ancestorBrain.W1), W2: b64f32(ancestorBrain.W2) } : null,
+    cells: cells.map(c => ({
+      g: b64u8(c.gen.b), x: c.x, y: c.y, vx: c.vx, vy: c.vy, r: c.r, e: c.energy, a: c.age, gen: c.generation,
+      id: c.id, pid: c.parentId, hue: c.hue, seed: c.seed,
+      fear: b64f32(c.fear), fb: b64f32(c.fearBase), doubt: c.doubt, bm: c.brokeMask,
+      ra: c.restAvg, la: c.lieAvg, eat: c.eaten, hurt: c.hurt, drift: c.drift,
+    })),
+    lineage: Array.from(lineage.values()).map(n => ({
+      id: n.id, parentId: n.parentId, children: n.children.slice(), gen: n.gen, drift: n.drift,
+      alive: n.alive, born: n.born,
+      act: n.act ? { rest: n.act.rest, deceit: n.act.deceit, bite: n.act.bite, land: n.act.land } : null,
+    })),
+    chronicle: chronicle.map(e => ({ t: e.t, gen: e.gen, msg: e.msg })),
+    hist: { t: hist.t, pop: hist.pop.slice(), gen: hist.gen.slice() },
+  };
+}
+
+function loadWorld(d) {
+  if (!d || d.ver !== SAVE_VER) throw new Error('bad save version');
+  cells = []; newborns = []; puffs = []; events = [];
+  lineage.clear(); chronicle.length = 0; species.length = 0; speciesTimer = 0;
+  closeInspector();
+  simTime = d.t; births = d.births; deaths = d.deaths; maxGeneration = d.maxGeneration;
+  deathBy.starve = d.deathBy.starve; deathBy.age = d.deathBy.age; deathBy.prey = d.deathBy.prey;
+  const f = d.flags || {};
+  sawPredator = !!f.sawPredator; sawGround = !!f.sawGround; sawCulture = !!f.sawCulture; sawStale = !!f.sawStale;
+  sawDoubt = !!f.sawDoubt; sawLie = !!f.sawLie; sawLander = !!f.sawLander; sawMulti = !!f.sawMulti;
+  sawBare = !!f.sawBare; sawSea = !!f.sawSea; sawEndo = !!f.sawEndo; sawRest = !!f.sawRest;
+  sawLamarck = !!f.sawLamarck; sawSpecies = !!f.sawSpecies; sawHighStand = !!f.sawHighStand;
+  legendMatch = d.legendMatch; legendsBroken = d.legendsBroken;
+  speciesEstablished = d.speciesEstablished; speciesLogT = d.speciesLogT;
+  glacialCycles = d.glacialCycles;
+  field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
+  soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
+  ancestorBrain = d.ancestorBrain ? { W1: unb64f32(d.ancestorBrain.W1), W2: unb64f32(d.ancestorBrain.W2) } : null;
+  // 海平面由 simTime 决定：重算岸线，但不重置存下来的地力
+  if (simTime > CFG.seaStart) {
+    const phase = ((simTime - CFG.seaStart) / CFG.cyclePeriod) * TAU;
+    seaLevel = CFG.seaAmp * (1 - Math.cos(phase)) * 0.5;
+    landR = CFG.islandR * (1 - 0.9 * seaLevel);
+  } else { seaLevel = 0; landR = CFG.islandR; }
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
+      landMap[gy * GW + gx] = worldDist(px, py) < landR ? 1 : 0;
+    }
+  }
+  for (const cd of d.cells) {
+    const c = new Cell(new Genome(unb64(cd.g)), cd.x, cd.y, cd.r, cd.e, cd.gen, null, cd.pid);
+    c.id = cd.id; c.vx = cd.vx; c.vy = cd.vy; c.age = cd.a; c.hue = cd.hue; c.seed = cd.seed;
+    c.fear.set(unb64f32(cd.fear)); c.fearBase.set(unb64f32(cd.fb));
+    c.doubt = cd.doubt; c.brokeMask = cd.bm; c.restAvg = cd.ra; c.lieAvg = cd.la; c.eaten = cd.eat;
+    c.hurt = cd.hurt; c.drift = cd.drift;
+    cells.push(c);
+  }
+  uid = d.uid;
+  lineage.clear();
+  for (const n of d.lineage) {
+    lineage.set(n.id, { id: n.id, parentId: n.parentId, children: n.children.slice(), gen: n.gen,
+                        drift: n.drift, alive: n.alive, born: n.born,
+                        act: n.act ? { rest: n.act.rest, deceit: n.act.deceit, bite: n.act.bite, land: n.act.land } : undefined });
+  }
+  for (const e of d.chronicle) chronicle.push({ t: e.t, gen: e.gen, msg: e.msg });
+  hist.t = d.hist.t; hist.pop.length = 0; hist.gen.length = 0;
+  for (const v of d.hist.pop) hist.pop.push(v);
+  for (const v of d.hist.gen) hist.gen.push(v);
+  pop = cells.length;
+  watchCell = null;
+  speciesEstablished = 0;
+  speciesLogT = simTime;
+  reclusterSpecies();
+  speciesEstablished = species.filter(s => s.est === 1).length;
+  events = chronicle.slice(-8).reverse().map(e => ({ msg: e.msg, t: e.t }));
+  const el = document.getElementById('log');
+  if (el) el.innerHTML = events.map((e, i) => `<div style="opacity:${(1 - i * 0.13).toFixed(2)}">· ${e.msg}</div>`).join('');
+  if (chronOpen) renderChronicle();
+  updateHUD();
+}
+
+function persistLocal() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(serializeWorld())); return true; }
+  catch (e) { return false; }
+}
+function clearLocalSave() { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} }
+
+function downloadWorld() {
+  const blob = new Blob([JSON.stringify(serializeWorld())], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `first-life-world-${fmtClock(simTime).replace(':', 'm')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  log('你把这个世界存进了一份文件 · 第 ' + maxGeneration + ' 代');
+}
+
+function openSaveFile() { document.getElementById('saveFile').click(); }
+function handleSaveFile(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      loadWorld(JSON.parse(rd.result));
+      log('从一个存档里醒来 · ' + fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代 · ' + cells.length + ' 只');
+      persistLocal();
+    } catch (err) { log('这个存档读不出来 · ' + (err.message || err)); }
+  };
+  rd.readAsText(file);
+  e.target.value = '';
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -2542,6 +2684,9 @@ function frame(now) {
   treeTimer += raw;
   if (lineageOpen && treeTimer > 0.4) { treeTimer = 0; drawLineageTree(); }
 
+  // 自动存档：真实时间每 15 秒一次
+  if (now - lastAutoSave > 15000) { lastAutoSave = now; persistLocal(); }
+
   requestAnimationFrame(frame);
 }
 
@@ -2549,7 +2694,9 @@ function frame(now) {
 window.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); paused = !paused; }
   else if (e.key === 'f' || e.key === 'F') follow = !follow;
-  else if (e.key === 'r' || e.key === 'R') reset();
+  else if (e.key === 'r' || e.key === 'R') { reset(); clearLocalSave(); }
+  else if (e.key === 's' || e.key === 'S') downloadWorld();
+  else if (e.key === 'o' || e.key === 'O') openSaveFile();
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
@@ -2577,7 +2724,20 @@ canvas.addEventListener('pointerdown', e => {
 });
 
 document.getElementById('chronDl').addEventListener('click', exportChronicle);
+document.getElementById('saveFile').addEventListener('change', handleSaveFile);
+document.addEventListener('visibilitychange', () => { if (document.hidden) persistLocal(); });
+window.addEventListener('beforeunload', persistLocal);
 reset();
+{
+  let bootSaved = null;
+  try { bootSaved = localStorage.getItem(SAVE_KEY); } catch (e) {}
+  if (bootSaved) {
+    try {
+      loadWorld(JSON.parse(bootSaved));
+      log('从上一夜的存档里醒来 · ' + fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代');
+    } catch (e) { console.warn('save restore failed', e); }
+  }
+}
 requestAnimationFrame(frame);
 
 /* 调试 / 观察接口 */
@@ -2660,6 +2820,10 @@ window.__LIFE__ = {
   closeInspector,
   chronicle() { return chronicle.map(e => ({ t: +e.t.toFixed(1), gen: e.gen, msg: e.msg })); },
   toggleChronicle,
+  serialize() { return serializeWorld(); },
+  loadWorld,
+  persist: persistLocal,
+  clearSave() { clearLocalSave(); },
   camTo(x, y) { cam.x = x; cam.y = y; return [cam.x, cam.y]; },
   setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },
   // 不依赖 rAF 的推进：用于离线验证生态长跑（后台标签会被浏览器节流）

@@ -104,7 +104,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · T 谱系树 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · T 谱系树（M 换维度）· B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -618,6 +618,7 @@ class Cell {
     this.out = new Float32Array(NOUT);
     this.divideFlash = 0;
     this.biteFlash = 0;
+    this.restAvg = 0;
     this.hurt = 0;
     this.near = null;
     this.eaten = 0;
@@ -688,6 +689,7 @@ class Cell {
     const amphi = onLand(this.x, this.y) ? 0.78 + 0.32 * p.land : 1 - 0.30 * p.land;
     // 第四路输出：静息。想停就停——游得慢、烧得少
     const rest = Math.max(0, this.out[3]);
+    this.restAvg += (rest - this.restAvg) * Math.min(1, dt * 0.4);
     if (rest > 0.8 && !sawRest) { sawRest = true; log('有生命学会了停下来 · 松开油门，把自己烧得慢一点'); }
     const tvx = this.out[0] * p.speed * 62 * amphi * (1 - 0.55 * rest);
     const tvy = this.out[1] * p.speed * 62 * amphi * (1 - 0.55 * rest);
@@ -911,7 +913,7 @@ class Cell {
     if (!this.alive) return;
     this.alive = false;
     const nd = lineage.get(this.id);
-    if (nd) nd.alive = false;
+    if (nd) { nd.alive = false; nd.act = { rest: this.restAvg, deceit: this.p.deceit, bite: this.p.bite, land: this.p.land }; }
     deaths++;
     if (cause === 'prey') deathBy.prey++;
     else if (this.energy <= 0) deathBy.starve++;
@@ -2276,8 +2278,21 @@ function drawLineageTree() {
   }
 
   const cx = CW / 2, cy = CH / 2, R = Math.min(CW, CH) * 0.44;
-  let maxDrift = 0.01;
-  for (const a of active.values()) if (a.n.drift > maxDrift) maxDrift = a.n.drift;
+  const liveByMap = new Map();
+  for (const c of cells) liveByMap.set(c.id, c);
+  const valOf = a => {
+    const m = TREE_MODES[treeMode].key;
+    if (m === 'drift') return a.n.drift;
+    const c = liveByMap.get(a.n.id);
+    const act = a.n.act || {};
+    if (m === 'rest') return c ? Math.max(0, c.restAvg) : (act.rest || 0);
+    if (m === 'deceit') return c ? c.p.deceit : (act.deceit || 0);
+    if (m === 'bite') return c ? c.p.bite : (act.bite || 0);
+    if (m === 'land') return c ? c.p.land : (act.land || 0);
+    return a.n.drift;
+  };
+  let maxVal = 0.01;
+  for (const a of active.values()) { const v = valOf(a); if (v > maxVal) maxVal = v; }
   const pt = a => {
     const rr = maxDepth ? (a.depth / maxDepth) * R : 0;
     return [cx + Math.cos(a.ang) * rr, cy + Math.sin(a.ang) * rr];
@@ -2301,15 +2316,38 @@ function drawLineageTree() {
     const isLeaf = !a.kids.length;
     const live = a.n.alive;
     if (isLeaf) leaves++;
-    g.fillStyle = driftColorStr(a.n.drift, maxDrift);
+    g.fillStyle = driftColorStr(valOf(a), maxVal);
     g.beginPath(); g.arc(x, y, live ? 1.9 : (isLeaf ? 1.2 : 0.8), 0, TAU); g.fill();
   }
   // 中心点
   g.fillStyle = 'rgba(255,255,255,0.65)';
   g.beginPath(); g.arc(cx, cy, 2, 0, TAU); g.fill();
 
+  const th = document.querySelector('#tree .th');
+  if (th) th.textContent = `脑谱系树 · ${TREE_MODES[treeMode].label} · 每圈一代 · 颜色随数值升高（青→金→红）`;
   const lg = document.getElementById('treeLg');
-  if (lg) lg.textContent = `活体 ${cells.length} 只 · ${active.size} 个谱系节点 · 最深 ${maxDepth} 代 · 脑差最大 ${maxDrift.toFixed(1)}%`;
+  let rtxt = '';
+  if (treeMode !== 0) {
+    const xs = [], ys = [];
+    for (const c of cells) {
+      const a = active.get(c.id);
+      if (a) { xs.push(a.n.drift); ys.push(valOf(a)); }
+    }
+    const n = xs.length;
+    if (n > 8) {
+      let mx = 0, my = 0;
+      for (let i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+      mx /= n; my /= n;
+      let sxy = 0, sxx = 0, syy = 0;
+      for (let i = 0; i < n; i++) {
+        const dx = xs[i] - mx, dy = ys[i] - my;
+        sxy += dx * dy; sxx += dx * dx; syy += dy * dy;
+      }
+      const r = (sxx > 1e-9 && syy > 1e-9) ? sxy / Math.sqrt(sxx * syy) : 0;
+      rtxt = ` · 与脑差相关 r=${r >= 0 ? '+' : ''}${r.toFixed(2)}`;
+    }
+  }
+  if (lg) lg.textContent = `活体 ${cells.length} 只 · ${active.size} 个谱系节点 · 最深 ${maxDepth} 代 · ${TREE_MODES[treeMode].label}最高 ${(maxVal * (treeMode === 0 ? 1 : 100)).toFixed(1)}%` + rtxt;
 }
 
 function toggleTree() {
@@ -2318,6 +2356,21 @@ function toggleTree() {
   if (!el) return;
   el.classList.toggle('on', lineageOpen);
   if (lineageOpen) { treeTimer = 0; drawLineageTree(); }
+}
+
+/* 谱系上的「性格」：切换树节点的着色维度 */
+const TREE_MODES = [
+  { key: 'drift',  label: '脑差' },
+  { key: 'rest',   label: '静息' },
+  { key: 'deceit', label: '撒谎' },
+  { key: 'bite',   label: '猎食' },
+  { key: 'land',   label: '登陆' },
+];
+let treeMode = 0;
+function cycleTreeMode() {
+  treeMode = (treeMode + 1) % TREE_MODES.length;
+  if (lineageOpen) drawLineageTree();
+  return TREE_MODES[treeMode].label;
 }
 
 function reset() {
@@ -2402,6 +2455,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
   else if (e.key === 'p' || e.key === 'P') releasePhoto();
   else if (e.key === 't' || e.key === 'T') toggleTree();
+  else if ((e.key === 'm' || e.key === 'M') && lineageOpen) cycleTreeMode();
   else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
   else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
@@ -2470,6 +2524,7 @@ window.__LIFE__ = {
   },
   photo() { releasePhoto(); },
   tree() { toggleTree(); return lineageOpen; },
+  treeMode() { return cycleTreeMode(); },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */
   culture() {
     const sum = new Float32Array(DIRS);

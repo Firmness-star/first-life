@@ -118,6 +118,24 @@
   #chron .ci.k-life span { color: #8ff0c8; }
   #chron .ci.k-earth span { color: #8fc4ff; }
   #chron .tl { opacity: .4; margin-top: 6px; line-height: 1.6; }
+  /* 生命之镜 */
+  #mirror {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 430px; max-width: 92vw; max-height: 78vh; display: none; z-index: 8;
+    padding: 10px 12px 8px;
+    background: linear-gradient(180deg, rgba(6,18,22,.95), rgba(4,12,16,.97));
+    border: 1px solid rgba(120,240,215,.18); border-radius: 10px;
+    backdrop-filter: blur(9px); box-shadow: 0 18px 50px rgba(0,0,0,.6);
+    font-size: 10px; letter-spacing: .05em; color: #b8eee2;
+  }
+  #mirror.on { display: block; animation: fadein .3s ease forwards; }
+  #mirror .th { opacity: .5; margin-bottom: 6px; }
+  #mirror .mi { max-height: 52vh; overflow-y: auto; }
+  #mirror .mrow { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px dashed rgba(120,240,215,.07); line-height: 1.5; }
+  #mirror .mrow em { font-style: normal; opacity: .5; flex: 0 0 30px; }
+  #mirror .mrow.ok span { color: #8ff0c8; }
+  #mirror .mrow.dead span { color: #ff9a8a; }
+  #mirror .tl { opacity: .45; margin-top: 6px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -126,7 +144,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· S 存档 · O 读档 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· S 存档 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -137,6 +155,11 @@
   <div class="th"><span>世界编年史 · 每一条都是世界自己写下的</span><b id="chronDl">导出</b></div>
   <div class="cl" id="chronList"></div>
   <div class="tl" id="chronLg"></div>
+</div>
+<div id="mirror">
+  <div class="th">生命之镜 · 把一只生命的基因放进几个陌生的世界</div>
+  <div class="mi" id="mirrorBody"></div>
+  <div class="tl" id="mirrorLg"></div>
 </div>
 <input type="file" id="saveFile" accept=".json,application/json" style="display:none">
 <div id="title">
@@ -1205,6 +1228,151 @@ function handleSaveFile(e) {
   };
   rd.readAsText(file);
   e.target.value = '';
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   8 · 生命之镜：抽基因、放基因、平行世界
+   ═══════════════════════════════════════════════════════════════ */
+const VIAL_KEY = 'firstLife.vial.v22';
+let vial = null;
+try { vial = JSON.parse(localStorage.getItem(VIAL_KEY) || 'null'); } catch (e) { vial = null; }
+
+function bestCell() {
+  let best = null;
+  for (const c of cells) {
+    if (!c.alive) continue;
+    if (!best || c.generation > best.generation ||
+        (c.generation === best.generation && (c.age > best.age || (c.age === best.age && c.energy > best.energy)))) best = c;
+  }
+  return best;
+}
+
+function genomeFromCode(code) {
+  const u = unb64(code);
+  if (u.length !== GLEN) throw new Error('基因长度不对：' + u.length);
+  return new Genome(u);
+}
+
+function extractGenome(idx) {
+  const c = (idx == null) ? bestCell() : cells[idx];
+  if (!c) { log('这里没有可以抽的生命'); return null; }
+  vial = { code: b64u8(c.gen.b), hex: c.gen.hex(8), gen: c.generation, t: simTime };
+  try { localStorage.setItem(VIAL_KEY, JSON.stringify(vial)); } catch (e) {}
+  log('你把一只生命抽进了基因瓶 · ' + vial.hex + ' · 第 ' + c.generation + ' 代 · 换个世界，看它能不能也活下来');
+  return vial;
+}
+
+function releaseVial() {
+  if (!vial || !vial.code) { log('基因瓶是空的 · 先按 K 抽一份基因'); return null; }
+  let gen;
+  try { gen = genomeFromCode(vial.code); } catch (e) { log('基因瓶破了 · ' + e.message); return null; }
+  const p = gen.pheno();
+  let x = 0, y = 0, guard = 0;
+  do { x = rnd(0, CFG.world); y = rnd(0, CFG.world); guard++; } while (worldDist(x, y) < landR + 70 && guard < 80);
+  const c = new Cell(gen, x, y, p.birthR, 60, 0, null, null);
+  c.divideFlash = 1;
+  cells.push(c);
+  addNutrient(x, y, 0.6, 5);
+  cam.x = x; cam.y = y;
+  log('基因瓶打开了 · ' + vial.hex + ' 的克隆体在新世界里睁开了眼');
+  return c;
+}
+
+let mirrorBusy = false;
+let mirrorOpen = false;
+let mirrorResult = null;
+
+/* 用指定的基因替换掉世界刚诞生时的那一只（reset() 之后调用） */
+function replaceSeedWith(code) {
+  const g = genomeFromCode(code);
+  const c0 = cells[0];
+  const x = c0.x, y = c0.y;
+  cells.length = 0;
+  lineage.clear();
+  const c = new Cell(g, x, y, 9, 50, 0, null, null);
+  cells.push(c);
+  ancestorBrain = { W1: c.brain.W1.slice(), W2: c.brain.W2.slice() };
+  c.drift = 0;
+  lineage.set(c.id, { parentId: null, children: [], gen: 0, drift: 0, alive: true, born: 0, id: c.id });
+  c.sp = null;
+  uid = c.id + 1;
+  return c;
+}
+
+function renderMirror() {
+  const el = document.getElementById('mirrorBody');
+  const lg = document.getElementById('mirrorLg');
+  if (!el) return;
+  if (!mirrorResult) {
+    el.innerHTML = '<div class="mrow">按 J 开始：取当前活得最久的一只生命，把它的一份基因放进 8 个全新的世界，各活 30 秒。</div>';
+    if (lg) lg.textContent = '';
+    return;
+  }
+  const r = mirrorResult;
+  el.innerHTML = r.rows.map(row =>
+    `<div class="mrow ${row.alive ? 'ok' : 'dead'}"><em>#${row.i}</em><span>${
+      row.alive ? `存活 ${row.pop} · 第 ${row.gen} 代 · 上岸 ${row.landers} · 物种 ${row.species} · 均能 ${row.avgE}`
+                : '灭绝'}</span></div>`).join('') +
+    (r.done < r.n ? `<div class="mrow">镜界运转中 · 第 ${r.done}/${r.n} 个世界…</div>` : '');
+  const alive = r.rows.filter(x => x.alive).length;
+  if (lg) {
+    lg.textContent = mirrorBusy ? `镜界运转中 · ${r.done}/${r.n}` :
+      `基因 ${r.hex}（原世界第 ${r.gen} 代）· ${r.n} 个陌生世界 · ${alive} 个活了下来 · 每个 ${r.secs} 秒`;
+  }
+}
+
+function toggleMirror(force) {
+  mirrorOpen = force === undefined ? !mirrorOpen : !!force;
+  document.getElementById('mirror').classList.toggle('on', mirrorOpen);
+  if (mirrorOpen) renderMirror();
+  return mirrorOpen;
+}
+
+async function runMirror(n = 8, secs = 30) {
+  if (mirrorBusy) return null;
+  const c0 = bestCell();
+  if (!c0) { log('生命之镜里没有可以照的生命'); return null; }
+  const code = b64u8(c0.gen.b);
+  const meta = { hex: c0.gen.hex(8), gen: c0.generation };
+  mirrorBusy = true;
+  mirrorResult = { hex: meta.hex, gen: meta.gen, n, secs, rows: [], done: 0 };
+  toggleMirror(true);
+  renderMirror();
+  const snap = serializeWorld();
+  const wasPaused = paused;
+  paused = true;
+  const realRandom = Math.random;
+  const stepCount = Math.round(secs * 60);
+  const seed = (Date.now() & 0x7fffffff) || 1;
+  try {
+    for (let w = 0; w < n; w++) {
+      let s = (0x9E3779B9 ^ (seed + w * 2654435761)) >>> 0;
+      Math.random = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+      reset();
+      replaceSeedWith(code);
+      for (let k = 0; k < stepCount; k++) step(FIXED);
+      const p2 = cells.length;
+      mirrorResult.rows.push({
+        i: w + 1, pop: p2, gen: maxGeneration,
+        landers: cells.filter(c => onLand(c.x, c.y)).length,
+        species: species.filter(sp => sp.est === 1).length,
+        alive: p2 > 0,
+        avgE: p2 ? +(cells.reduce((a, c) => a + c.energy, 0) / p2).toFixed(0) : 0,
+      });
+      mirrorResult.done = w + 1;
+      renderMirror();
+      await new Promise(r => setTimeout(r, 0));
+    }
+  } finally {
+    Math.random = realRandom;
+    loadWorld(snap);
+    paused = wasPaused;
+    mirrorBusy = false;
+    renderMirror();
+  }
+  const alive = mirrorResult.rows.filter(r => r.alive).length;
+  log('生命之镜 · ' + meta.hex + ' 的基因被放进 ' + n + ' 个陌生世界 · ' + alive + ' 个活了下来');
+  return mirrorResult;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -2697,6 +2865,10 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'r' || e.key === 'R') { reset(); clearLocalSave(); }
   else if (e.key === 's' || e.key === 'S') downloadWorld();
   else if (e.key === 'o' || e.key === 'O') openSaveFile();
+  else if (e.key === 'k' || e.key === 'K') extractGenome();
+  else if (e.key === 'v' || e.key === 'V') releaseVial();
+  else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
+  else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); closeInspector(); }
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
@@ -2704,7 +2876,6 @@ window.addEventListener('keydown', e => {
   else if (e.key === 't' || e.key === 'T') toggleTree();
   else if (e.key === 'h' || e.key === 'H') toggleChronicle();
   else if ((e.key === 'm' || e.key === 'M') && lineageOpen) cycleTreeMode();
-  else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
   else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
 });
@@ -2824,6 +2995,17 @@ window.__LIFE__ = {
   loadWorld,
   persist: persistLocal,
   clearSave() { clearLocalSave(); },
+  best() {
+    const c = bestCell();
+    return c ? { id: c.id, gen: c.generation, age: +c.age.toFixed(1), hex: c.gen.hex(8), code: b64u8(c.gen.b) } : null;
+  },
+  extract: extractGenome,
+  vial() { return vial; },
+  releaseVial,
+  mirror: runMirror,
+  mirrorResult() { return mirrorResult; },
+  toggleMirror,
+  replaceSeedWith,
   camTo(x, y) { cam.x = x; cam.y = y; return [cam.x, cam.y]; },
   setSpeed(v) { speed = clamp(v, 0.1, 12); return speed; },
   // 不依赖 rAF 的推进：用于离线验证生态长跑（后台标签会被浏览器节流）

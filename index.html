@@ -83,6 +83,19 @@
   #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
   #insp .x:hover { opacity: 1; }
   #insp .note { opacity: .34; margin-top: 8px; font-size: 9px; letter-spacing: .04em; }
+  #tree {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    width: 350px; padding: 10px 10px 8px; display: none; z-index: 6;
+    background: linear-gradient(180deg, rgba(6,18,22,.92), rgba(4,12,16,.95));
+    border: 1px solid rgba(120,240,215,.18); border-radius: 10px;
+    backdrop-filter: blur(9px); box-shadow: 0 18px 50px rgba(0,0,0,.55);
+    font-size: 9.5px; letter-spacing: .06em; color: #b8eee2;
+  }
+  #tree.on { display: block; animation: fadein .3s ease forwards; }
+  #tree .th { opacity: .5; margin-bottom: 6px; }
+  #tree canvas { display: block; position: static; inset: auto; width: 330px; height: 330px;
+                 background: rgba(0,0,0,.25); border-radius: 6px; }
+  #tree .tl { opacity: .45; margin-top: 6px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -91,8 +104,13 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · T 谱系树 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
+<div id="tree">
+  <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
+  <canvas id="treeCv" width="330" height="330"></canvas>
+  <div class="tl" id="treeLg"></div>
+</div>
 <div id="title">
   <div class="in">
     <h1>第一生命</h1>
@@ -568,10 +586,12 @@ class Genome {
    3 · 生命
    ═══════════════════════════════════════════════════════════════ */
 let uid = 1;
+const lineage = new Map();   // 谱系：id → { parentId, children[], gen, drift, alive, born }
 
 class Cell {
-  constructor(gen, x, y, r, energy, generation, parentHue) {
+  constructor(gen, x, y, r, energy, generation, parentHue, parentId = null) {
     this.id = uid++;
+    this.parentId = parentId;
     this.gen = gen;
     this.p = gen.pheno();
     this.brain = gen.brain();
@@ -601,6 +621,21 @@ class Cell {
     this.hurt = 0;
     this.near = null;
     this.eaten = 0;
+    // 脑离第一只生命多远（%）：在出生那一刻定下来，写进谱系
+    if (ancestorBrain) {
+      let sa = 0, base = 0;
+      for (let i = 0; i < NH * NIN; i++) {
+        sa += Math.abs(this.brain.W1[i] - ancestorBrain.W1[i]);
+        base += Math.abs(ancestorBrain.W1[i]);
+      }
+      this.drift = base > 1e-6 ? (sa / base) * 100 : 0;
+    } else this.drift = 0;
+    const node = { parentId, children: [], gen: generation, drift: this.drift, alive: true, born: simTime, id: this.id };
+    lineage.set(this.id, node);
+    if (parentId != null) {
+      const pn = lineage.get(parentId);
+      if (pn) pn.children.push(this.id);
+    }
   }
 
   sense() {
@@ -860,7 +895,7 @@ class Cell {
     const ang = rnd(0, TAU), d = childR * 1.4;
     const cx = (this.x + Math.cos(ang) * d + CFG.world) % CFG.world;
     const cy = (this.y + Math.sin(ang) * d + CFG.world) % CFG.world;
-    const child = new Cell(gen, cx, cy, childR, half, this.generation + 1, this.hue);
+    const child = new Cell(gen, cx, cy, childR, half, this.generation + 1, this.hue, this.id);
     child.vx = Math.cos(ang) * 26;
     child.vy = Math.sin(ang) * 26;
     child.divideFlash = 0.7;
@@ -875,6 +910,8 @@ class Cell {
   die(cause) {
     if (!this.alive) return;
     this.alive = false;
+    const nd = lineage.get(this.id);
+    if (nd) nd.alive = false;
     deaths++;
     if (cause === 'prey') deathBy.prey++;
     else if (this.energy <= 0) deathBy.starve++;
@@ -2163,6 +2200,126 @@ function releasePhoto() {
   log('你往浅海里放进了 3 只会吃光的生命 · ' + gen.hex(4));
 }
 
+/* ── 脑谱系树：把活着的每一只沿着 parentId 连回第一只，按代铺在同心圆上 ── */
+let lineageOpen = false;
+let treeTimer = 0;
+
+function driftColorStr(d, maxD) {
+  const t = clamp(d / Math.max(0.01, maxD), 0, 1);
+  let r, g, b;
+  if (t < 0.55) {
+    const k = t / 0.55;
+    r = lerp(90, 255, k); g = lerp(230, 215, k); b = lerp(215, 107, k);
+  } else {
+    const k = (t - 0.55) / 0.45;
+    r = 255; g = lerp(215, 90, k); b = lerp(107, 110, k);
+  }
+  return `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+}
+
+function drawLineageTree() {
+  const cv = document.getElementById('treeCv');
+  if (!cv) return;
+  const g = cv.getContext('2d');
+  const CW = cv.width, CH = cv.height;
+  g.clearRect(0, 0, CW, CH);
+
+  // 1) 活着个体的祖先链，全部标为 active
+  const active = new Map();
+  for (const c of cells) {
+    if (!c.alive) continue;
+    let id = c.id, guard = 0;
+    while (id != null && guard++ < 64) {
+      const n = lineage.get(id);
+      if (!n) break;
+      let a = active.get(id);
+      if (!a) { a = { n, kids: [], count: 0, ang: 0, depth: 0 }; active.set(id, a); }
+      id = n.parentId;
+    }
+  }
+  if (!active.size) return;
+
+  for (const a of active.values()) {
+    const inside = [];
+    for (const k of a.n.children) if (active.has(k)) inside.push(k);
+    a.kids = inside;
+  }
+  // 2) 每个节点下面还有多少活着的叶子
+  const nodes = [...active.values()].sort((x, y) => y.n.gen - x.n.gen);
+  for (const a of nodes) {
+    if (!a.kids.length) a.count = 1;
+    else { let s = 0; for (const k of a.kids) s += active.get(k).count; a.count = s; }
+  }
+  const roots = nodes.filter(a => a.n.parentId == null || !active.has(a.n.parentId));
+  roots.sort((x, y) => x.n.id - y.n.id);
+  const total = roots.reduce((s, a) => s + a.count, 0) || 1;
+
+  // 3) 角度按叶子数分配，深度决定半径
+  let maxDepth = 0;
+  const place = (a, a0, a1, depth) => {
+    a.ang = (a0 + a1) / 2; a.depth = depth;
+    if (depth > maxDepth) maxDepth = depth;
+    if (!a.kids.length) return;
+    let cur = a0;
+    for (const k of a.kids) {
+      const kid = active.get(k);
+      const span = (a1 - a0) * kid.count / a.count;
+      place(kid, cur, cur + span, depth + 1);
+      cur += span;
+    }
+  };
+  let ang = 0;
+  for (const r of roots) {
+    const span = TAU * r.count / total;
+    place(r, ang, ang + span, 0);
+    ang += span;
+  }
+
+  const cx = CW / 2, cy = CH / 2, R = Math.min(CW, CH) * 0.44;
+  let maxDrift = 0.01;
+  for (const a of active.values()) if (a.n.drift > maxDrift) maxDrift = a.n.drift;
+  const pt = a => {
+    const rr = maxDepth ? (a.depth / maxDepth) * R : 0;
+    return [cx + Math.cos(a.ang) * rr, cy + Math.sin(a.ang) * rr];
+  };
+
+  // 4) 画枝：细线，颜色随孩子的脑差走
+  g.lineWidth = 0.75;
+  for (const a of active.values()) {
+    const [x1, y1] = pt(a);
+    for (const k of a.kids) {
+      const kid = active.get(k);
+      const [x2, y2] = pt(kid);
+      g.strokeStyle = 'rgba(120,220,200,0.30)';
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    }
+  }
+  // 5) 画节点：叶子大一点，颜色 = 脑离祖先多远
+  let leaves = 0;
+  for (const a of active.values()) {
+    const [x, y] = pt(a);
+    const isLeaf = !a.kids.length;
+    const live = a.n.alive;
+    if (isLeaf) leaves++;
+    g.fillStyle = driftColorStr(a.n.drift, maxDrift);
+    g.beginPath(); g.arc(x, y, live ? 1.9 : (isLeaf ? 1.2 : 0.8), 0, TAU); g.fill();
+  }
+  // 中心点
+  g.fillStyle = 'rgba(255,255,255,0.65)';
+  g.beginPath(); g.arc(cx, cy, 2, 0, TAU); g.fill();
+
+  const lg = document.getElementById('treeLg');
+  if (lg) lg.textContent = `活体 ${cells.length} 只 · ${active.size} 个谱系节点 · 最深 ${maxDepth} 代 · 脑差最大 ${maxDrift.toFixed(1)}%`;
+}
+
+function toggleTree() {
+  lineageOpen = !lineageOpen;
+  const el = document.getElementById('tree');
+  if (!el) return;
+  el.classList.toggle('on', lineageOpen);
+  if (lineageOpen) { treeTimer = 0; drawLineageTree(); }
+}
+
 function reset() {
   cells = []; newborns = []; puffs = []; events = [];
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
@@ -2194,6 +2351,9 @@ function reset() {
   document.getElementById('log').innerHTML = '';
   spawnPrimordial(false);
   ancestorBrain = { W1: cells[0].brain.W1.slice(), W2: cells[0].brain.W2.slice() };
+  lineage.clear();
+  cells[0].drift = 0;
+  lineage.set(cells[0].id, { parentId: null, children: [], gen: 0, drift: 0, alive: true, born: 0, id: cells[0].id });
   log('第一个生命睁开了眼');
 }
 
@@ -2226,6 +2386,9 @@ function frame(now) {
   inspTimer += raw;
   if (inspTimer > 0.18) { inspTimer = 0; if (inspectCell) renderInspector(); }
 
+  treeTimer += raw;
+  if (lineageOpen && treeTimer > 0.4) { treeTimer = 0; drawLineageTree(); }
+
   requestAnimationFrame(frame);
 }
 
@@ -2238,6 +2401,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
   else if (e.key === 'p' || e.key === 'P') releasePhoto();
+  else if (e.key === 't' || e.key === 'T') toggleTree();
   else if (e.key === 'Escape') closeInspector();
   else if (e.key === '+' || e.key === '=') speed = Math.min(8, speed * 1.35);
   else if (e.key === '-') speed = Math.max(0.15, speed / 1.35);
@@ -2305,6 +2469,7 @@ window.__LIFE__ = {
       .map(s => ({ name: s.name, n: s.n, bite: +(s.cx / 1.6).toFixed(2), land: +(s.cy / 1.2).toFixed(2), stick: +(s.cz / 1.4).toFixed(2), endo: +((s.cw || 0) / 1.4).toFixed(2) }));
   },
   photo() { releasePhoto(); },
+  tree() { toggleTree(); return lineageOpen; },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */
   culture() {
     const sum = new Float32Array(DIRS);

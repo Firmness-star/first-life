@@ -76,6 +76,8 @@
   #insp .hb { display: flex; gap: 3px; align-items: flex-end; height: 30px; margin-top: 4px; }
   #insp .hb i { flex: 1; display: block; min-height: 1px; border-radius: 1px;
                 background: linear-gradient(180deg, #a8e0ff, #4a7fd0); }
+  #insp canvas.bm { display: block; position: static; inset: auto; margin-top: 5px; border-radius: 2px;
+                    background: rgba(0,0,0,.38); image-rendering: pixelated; }
   #insp .ob { display: flex; gap: 10px; margin-top: 6px; font-size: 9.5px; color: #a9d8e8; }
   #insp .hex span.h { color: #ffd08a; opacity: .55; }
   #insp .x { cursor: pointer; opacity: .45; padding: 0 4px; }
@@ -1780,6 +1782,12 @@ function renderInspector() {
   </div>
 </div>
 <div class="sec">
+  <div class="t">脑图 · 权重热力 ${NH}×${NIN} → ${NOUT}</div>
+  <canvas class="bm" id="bw1" width="${NIN * 6}" height="${NH * 6}"></canvas>
+  <canvas class="bm" id="bw2" width="${NH * 12}" height="${NOUT * 12}"></canvas>
+  <div class="note" id="bdiff"></div>
+</div>
+<div class="sec">
   <div class="t">恐惧罗盘 · 这一生 / 祖先</div>
   <div class="cmp">${bars}</div>
   <div class="cmpx">${cmpX}</div>
@@ -1791,6 +1799,49 @@ function renderInspector() {
 </div>`;
   const x = document.getElementById('inspx');
   if (x) x.addEventListener('click', closeInspector);
+  // 脑图：青=兴奋（正权），品红=抑制（负权），越亮越强
+  const heat = w => {
+    const t = clamp(Math.abs(w) / 2.3, 0, 1);
+    return w >= 0 ? `rgba(80,230,220,${(0.10 + t * 0.88).toFixed(2)})`
+                  : `rgba(255,110,170,${(0.10 + t * 0.88).toFixed(2)})`;
+  };
+  const cv1 = document.getElementById('bw1');
+  if (cv1) {
+    const g = cv1.getContext('2d'), S = 6, W1 = c.brain.W1;
+    for (let h = 0; h < NH; h++) for (let i = 0; i < NIN; i++) {
+      g.fillStyle = heat(W1[h * NIN + i]);
+      g.fillRect(i * S, h * S, S - 1, S - 1);
+    }
+  }
+  const cv2 = document.getElementById('bw2');
+  if (cv2) {
+    const g = cv2.getContext('2d'), S = 12, W2 = c.brain.W2;
+    for (let o = 0; o < NOUT; o++) for (let h = 0; h < NH; h++) {
+      g.fillStyle = heat(W2[o * NH + h]);
+      g.fillRect(h * S, o * S, S - 1, S - 1);
+    }
+  }
+  const bd = document.getElementById('bdiff');
+  if (bd) {
+    if (c.sp && c.sp.aw1) {
+      let d = 0;
+      for (let i = 0; i < NH * NIN; i++) d += Math.abs(c.brain.W1[i] - c.sp.aw1[i]);
+      d = d / (NH * NIN) / 2.3 * 100;
+      let da = null;
+      if (ancestorBrain) {
+        let sa = 0, base = 0;
+        for (let i = 0; i < NH * NIN; i++) {
+          sa += Math.abs(c.brain.W1[i] - ancestorBrain.W1[i]);
+          base += Math.abs(ancestorBrain.W1[i]);
+        }
+        da = base > 1e-6 ? (sa / base) * 100 : 0;
+      }
+      bd.innerHTML = `与物种平均脑差 <b style="color:#ffd76b">${d.toFixed(1)}%</b>　·　所属 ${c.sp.name}（${c.sp.n} 只）`
+        + (da === null ? '' : `<br>与第一只生命的脑差 <b style="color:#8ad4ff">${da.toFixed(1)}%</b>`);
+    } else {
+      bd.textContent = '尚未归入任何物种 · 它是一个孤立的突变';
+    }
+  }
 }
 
 /* 地力的两个全局量：岸边还剩多少、已经被吃穿多少 */
@@ -1807,6 +1858,7 @@ function bareFrac() {
 
 /* ── 物种：按「它是什么」在表型空间里聚类，不是按血统 ── */
 const species = [];
+let ancestorBrain = null;   // 第一只生命睁眼时的脑——用它来量「脑走了多远」
 let speciesTimer = 0;
 let speciesEstablished = 0;
 let sawSpecies = false;
@@ -1824,7 +1876,11 @@ function speciesName(cx, cy, cz, cw = 0) {
 }
 function reclusterSpecies() {
   const R = 0.5;
-  for (const sp of species) { sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; sp.sw = 0; }
+  for (const sp of species) {
+    sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; sp.sw = 0;
+    if (!sp.aw1) { sp.aw1 = new Float32Array(NH * NIN); sp.aw2 = new Float32Array(NOUT * NH); }
+    else { sp.aw1.fill(0); sp.aw2.fill(0); }
+  }
   const free = [];
   for (const c of cells) {
     const m = markerOf(c);
@@ -1835,6 +1891,9 @@ function reclusterSpecies() {
     }
     if (best) {
       c.sp = best; best.n++; best.sx += m[0]; best.sy += m[1]; best.sz += m[2]; best.sw += m[3];
+      const bw1 = c.brain.W1, bw2 = c.brain.W2;
+      for (let k = 0; k < best.aw1.length; k++) best.aw1[k] += bw1[k];
+      for (let k = 0; k < best.aw2.length; k++) best.aw2[k] += bw2[k];
     } else { c.sp = null; free.push(c); }
   }
   // 没归属的个体：只有成群的（>=6 只）才算一个新物种，落单的突变先不算
@@ -1850,15 +1909,22 @@ function reclusterSpecies() {
       let sx = 0, sy = 0, sz = 0, sw = 0;
       for (const c of group) { const mm = markerOf(c); sx += mm[0]; sy += mm[1]; sz += mm[2]; sw += mm[3]; }
       const sp = { cx: sx / group.length, cy: sy / group.length, cz: sz / group.length, cw: sw / group.length,
-                   n: group.length, sx, sy, sz, sw, grid: new Float32Array(NCELL), born: simTime, est: 0 };
+                   n: group.length, sx, sy, sz, sw, grid: new Float32Array(NCELL), born: simTime, est: 0,
+                   aw1: new Float32Array(NH * NIN), aw2: new Float32Array(NOUT * NH) };
       sp.name = speciesName(sp.cx, sp.cy, sp.cz, sp.cw);
       for (const c of group) c.sp = sp;
+      for (const c of group) {
+        for (let k = 0; k < sp.aw1.length; k++) sp.aw1[k] += c.brain.W1[k];
+        for (let k = 0; k < sp.aw2.length; k++) sp.aw2[k] += c.brain.W2[k];
+      }
       species.push(sp);
     }
   }
   for (const sp of species) {
     if (sp.n > 0) {
       sp.cx = sp.sx / sp.n; sp.cy = sp.sy / sp.n; sp.cz = sp.sz / sp.n; sp.cw = sp.sw / sp.n;
+      for (let k = 0; k < sp.aw1.length; k++) sp.aw1[k] /= sp.n;
+      for (let k = 0; k < sp.aw2.length; k++) sp.aw2[k] /= sp.n;
     }
     sp.est = sp.n >= 8 ? 1 : 0;
   }
@@ -2127,6 +2193,7 @@ function reset() {
   addNutrient(CFG.world / 2 + CFG.islandR + 150, CFG.world / 2, 0.55, 6);
   document.getElementById('log').innerHTML = '';
   spawnPrimordial(false);
+  ancestorBrain = { W1: cells[0].brain.W1.slice(), W2: cells[0].brain.W2.slice() };
   log('第一个生命睁开了眼');
 }
 

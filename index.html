@@ -325,6 +325,9 @@ const CFG = {
   climEvery: 1.0,    // 温度场每多少秒重算一次
   seasonPeriod: 240, // 一年 240 秒：春 · 夏 · 秋 · 冬 各 60 秒
   seasonAmp: 0.14,   // 季节摆动幅度：整片海的水温一起升 / 降这么多
+  oceanCur: 1.20,    // 洋流速度（格 / 秒）
+  climRelax: 0.030,  // 水温每秒向本底气候回归多少（深海的记忆）
+  climMix: 0.012,    // 横向热混合 / 秒
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -349,10 +352,15 @@ const memTmp = new Float32Array(NCELL);
 let memPeak = 0, memMean = 0, memHot = 0, sigMax = 0;
 /* 第六张场：温度（缓慢漂移的气候带；0.5 是中性，<0.5 寒流，>0.5 暖流） */
 const temp = new Float32Array(NCELL);
+const tempPrev = new Float32Array(NCELL);
+const curSX1 = new Float32Array(GW), curCX1 = new Float32Array(GW), curSX2 = new Float32Array(GW), curCX2 = new Float32Array(GW);
+const curSY1 = new Float32Array(GH), curCY1 = new Float32Array(GH), curSY2 = new Float32Array(GH), curCY2 = new Float32Array(GH);
 let climateSeed = (Math.random() * 1e6) | 0;
 let climNext = 0;
 let tempMean = 0.5, tempMin = 0, tempMax = 1, tempOcc = 0.5;
+let tempDev = 0;   // 与「静止本底气候」的平均偏离——洋流把海搅动了多远
 let climateOverlay = false;
+let lastClimateOff = 0;
 /* ── 四季：温度场整体随季节摆动 ── */
 const SEASON_NAMES = ['春', '夏', '秋', '冬'];
 let lastSeason = 0;
@@ -378,24 +386,99 @@ function paintClimate() {
   for (let i = 0; i < NCELL; i++) {
     const t = temp[i], o = i * 4;
     if (t >= 0.5) {
-      const a = Math.min(1, (t - 0.5) * 2.2);
-      d[o] = 255; d[o + 1] = 118 + a * 26; d[o + 2] = 44; d[o + 3] = (a * 150) | 0;
+      const a = Math.min(1, (t - 0.5) * 2.8);
+      d[o] = 255; d[o + 1] = 108 + a * 44; d[o + 2] = 30; d[o + 3] = (a * 200) | 0;
     } else {
-      const a = Math.min(1, (0.5 - t) * 2.2);
-      d[o] = 40; d[o + 1] = 128 + a * 30; d[o + 2] = 255; d[o + 3] = (a * 150) | 0;
+      const a = Math.min(1, (0.5 - t) * 2.8);
+      d[o] = 30; d[o + 1] = 140 + a * 50; d[o + 2] = 255; d[o + 3] = (a * 200) | 0;
     }
   }
   tctx.putImageData(timg, 0, 0);
 }
 function recomputeClimate() {
   let sum = 0, mn = 1, mx = 0;
+  const off0 = seasonInfo(simTime).off;
+  lastClimateOff = off0;
+  tempDev = 0;
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
-      const v = clamp(tempAtGrid(gx, gy, simTime, climateSeed) + seasonInfo(simTime).off, 0, 1);
+      const v = clamp(tempAtGrid(gx, gy, simTime, climateSeed) + off0, 0, 1);
       temp[gy * GW + gx] = v;
       sum += v; if (v < mn) mn = v; if (v > mx) mx = v;
     }
   }
+  tempMean = sum / NCELL; tempMin = mn; tempMax = mx;
+  paintClimate();
+}
+
+/* ── 洋流：一个无辐散的环流场（ψ = A·sin(a·x+p)·sin(b·y+p')，u = ∂ψ/∂y，v = −∂ψ/∂x） ── */
+function currentAt(gx, gy) {
+  const kx1 = (TAU * 2) / GW, ky1 = (TAU * 2) / GH;
+  const kx2 = (TAU * 3) / GW, ky2 = (TAU * 3) / GH;
+  const tt = simTime;
+  const p1 = tt * 0.021, p2 = tt * 0.017, p3 = tt * 0.013, p4 = tt * 0.029;
+  const a1 = Math.sin(kx1 * gx + p1), a1c = Math.cos(kx1 * gx + p1);
+  const b1 = Math.sin(ky1 * gy + p2), b1c = Math.cos(ky1 * gy + p2);
+  const a2 = Math.sin(kx2 * gx + p3), a2c = Math.cos(kx2 * gx + p3);
+  const b2 = Math.sin(ky2 * gy + p4), b2c = Math.cos(ky2 * gy + p4);
+  const A = CFG.oceanCur;
+  return {
+    u: A * (a1 * b1c + 0.45 * a2 * b2c),
+    v: -A * (a1c * b1 - 0.45 * a2c * b2),
+  };
+}
+function sampleTempGrid(arr, x, y) {
+  x = ((x % GW) + GW) % GW; y = ((y % GH) + GH) % GH;
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const x1 = (x0 + 1) % GW, y1 = (y0 + 1) % GH;
+  const i00 = y0 * GW + x0, i10 = y0 * GW + x1, i01 = y1 * GW + x0, i11 = y1 * GW + x1;
+  return lerp(lerp(arr[i00], arr[i10], fx), lerp(arr[i01], arr[i11], fx), fy);
+}
+/* 每秒推进一次：平流（水带着温度走）+ 横向混合 + 向本底气候回归 + 季节增量 */
+function advanceClimate(dt) {
+  const off = seasonInfo(simTime).off;
+  const dOff = off - lastClimateOff;
+  lastClimateOff = off;
+  const relax = CFG.climRelax, mix = CFG.climMix;
+  // 预先把 sin/cos 拆成一维，省掉 11664 次三角运算
+  const kx1 = (TAU * 2) / GW, ky1 = (TAU * 2) / GH;
+  const kx2 = (TAU * 3) / GW, ky2 = (TAU * 3) / GH;
+  const tt = simTime;
+  const p1 = tt * 0.021, p2 = tt * 0.017, p3 = tt * 0.013, p4 = tt * 0.029;
+  const sx1 = curSX1, cx1 = curCX1, sx2 = curSX2, cx2 = curCX2;
+  const cy1 = curCY1, sy1 = curSY1, cy2 = curCY2, sy2 = curSY2;
+  for (let x = 0; x < GW; x++) {
+    sx1[x] = Math.sin(kx1 * x + p1); cx1[x] = Math.cos(kx1 * x + p1);
+    sx2[x] = Math.sin(kx2 * x + p3); cx2[x] = Math.cos(kx2 * x + p3);
+  }
+  for (let y = 0; y < GH; y++) {
+    sy1[y] = Math.sin(ky1 * y + p2); cy1[y] = Math.cos(ky1 * y + p2);
+    sy2[y] = Math.sin(ky2 * y + p4); cy2[y] = Math.cos(ky2 * y + p4);
+  }
+  const A = CFG.oceanCur;
+  let dev = 0;
+  tempPrev.set(temp);
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const i = gy * GW + gx;
+      const u = A * (sx1[gx] * cy1[gy] + 0.45 * sx2[gx] * cy2[gy]);
+      const v = -A * (cx1[gx] * sy1[gy] - 0.45 * cx2[gx] * sy2[gy]);
+      let val = sampleTempGrid(tempPrev, gx - u * dt, gy - v * dt) + dOff;
+      const l = tempPrev[gy * GW + (gx === 0 ? GW - 1 : gx - 1)];
+      const rr = tempPrev[gy * GW + (gx === GW - 1 ? 0 : gx + 1)];
+      const up = tempPrev[(gy === 0 ? GH - 1 : gy - 1) * GW + gx];
+      const dn = tempPrev[(gy === GH - 1 ? 0 : gy + 1) * GW + gx];
+      val += mix * dt * ((l + rr + up + dn) * 0.25 - val);
+      const base = clamp(tempAtGrid(gx, gy, simTime, climateSeed) + off, 0, 1);
+      val += relax * dt * (base - val);
+      temp[i] = clamp(val, 0, 1);
+      dev += Math.abs(temp[i] - base);
+    }
+  }
+  tempDev = dev / NCELL;
+  let sum = 0, mn = 1, mx = 0;
+  for (let i = 0; i < NCELL; i++) { const v = temp[i]; sum += v; if (v < mn) mn = v; if (v > mx) mx = v; }
   tempMean = sum / NCELL; tempMin = mn; tempMax = mx;
   paintClimate();
 }
@@ -2596,7 +2679,7 @@ function step(dt) {
   // 气候带：缓慢漂移的温度场（每秒重算一次）
   if (simTime >= climNext) {
     climNext = simTime + CFG.climEvery;
-    recomputeClimate();
+    advanceClimate(CFG.climEvery);
   }
   {
     const si = seasonInfo();
@@ -3119,6 +3202,38 @@ function draw(t) {
         ctx.drawImage(lsm, (tcx + kx) * CFG.world, (tcy + ky) * CFG.world, CFG.world, CFG.world);
       }
     }
+  }
+
+  // ── 洋流箭头（只看温度图 Q 时出现） ──
+  if (climateOverlay) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineWidth = 1.0;
+    const STEP = 7;
+    const half = lastView / 2 + GS * 5;
+    const gx0 = Math.floor((cam.x - half) / GS), gx1 = Math.ceil((cam.x + half) / GS);
+    const gy0 = Math.floor((cam.y - half) / GS), gy1 = Math.ceil((cam.y + half) / GS);
+    for (let gy = gy0; gy <= gy1; gy += STEP) {
+      for (let gx = gx0; gx <= gx1; gx += STEP) {
+        const cu = currentAt(gx, gy);
+        const sp = Math.hypot(cu.u, cu.v);
+        if (sp < 0.12) continue;
+        const wx = (gx + 0.5) * GS, wy = (gy + 0.5) * GS;
+        const px = cam.x + wrapD(wx - cam.x), py = cam.y + wrapD(wy - cam.y);
+        const k = Math.min(1, sp / 1.4);
+        const len = GS * 1.5 * k;
+        const ux = cu.u / sp, uy = cu.v / sp;
+        const ex = px + ux * len, ey = py + uy * len;
+        const ang = Math.atan2(uy, ux);
+        ctx.strokeStyle = 'rgba(160, 235, 255, ' + (0.10 + 0.26 * k).toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.moveTo(px, py); ctx.lineTo(ex, ey);
+        ctx.moveTo(ex, ey); ctx.lineTo(ex - Math.cos(ang - 0.55) * 4.2, ey - Math.sin(ang - 0.55) * 4.2);
+        ctx.moveTo(ex, ey); ctx.lineTo(ex - Math.cos(ang + 0.55) * 4.2, ey - Math.sin(ang + 0.55) * 4.2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   // 死亡余烬
@@ -3692,7 +3807,7 @@ function updateHUD() {
 <div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地占世界 ${(landN / NCELL * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
-<div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}% · 第${si.year}年 <b style="color:${si.idx === 2 ? '#ffd28a' : si.idx === 3 ? '#a8d8ff' : si.idx === 1 ? '#ffb07a' : '#8ff0c8'}">${si.name}</b>${climateOverlay ? ' · 温度图' : ''}</span></div>
+<div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}% · 第${si.year}年 <b style="color:${si.idx === 2 ? '#ffd28a' : si.idx === 3 ? '#a8d8ff' : si.idx === 1 ? '#ffb07a' : '#8ff0c8'}">${si.name}</b>${climateOverlay ? ' · 温度图（箭头 = 洋流）' : ''}</span></div>
 ${ecoTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
@@ -4522,8 +4637,13 @@ window.__LIFE__ = {
   temperature() {
     let occ = 0;
     for (const c of cells) occ += sampleArr(temp, c.x, c.y);
+    let cs = 0, cn = 0;
+    for (let gy = 3; gy < GH; gy += 9) for (let gx = 3; gx < GW; gx += 9) {
+      const cu = currentAt(gx, gy); cs += Math.hypot(cu.u, cu.v); cn++;
+    }
     return { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
              occ: +(pop ? occ / pop : 0).toFixed(3), overlay: climateOverlay, seed: climateSeed,
+             curSpeed: +(cn ? cs / cn : 0).toFixed(2), dev: +tempDev.toFixed(3),
              next: +Math.max(0, climNext - simTime).toFixed(1), season: (() => { const s = seasonInfo(); return { name: s.name, idx: s.idx, year: s.year, off: +s.off.toFixed(3) }; })() };
   },
   toggleClimate(v) { climateOverlay = v == null ? !climateOverlay : !!v; updateHUD(); return climateOverlay; },

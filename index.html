@@ -614,15 +614,44 @@ function addNutrient(x, y, amt, rad = 1) {
 /* ═══════════════════════════════════════════════════════════════
    2 · 基因组：160 字节 → 一个身体 + 一个脑
    ═══════════════════════════════════════════════════════════════ */
-/* 44 路输入：8 方向 × (营养 / 同类 / 警报素 / 骸骨 / 继承来的恐惧) + 能量 / 年龄 / 半径 / 邻居相对体积
-    3 路输出：横向、纵向、分泌 */
-const NIN = 44, NH = 10, NOUT = 4;
-const GLEN = 640;   // 30(性状+恐惧) + 494(4 输出脑) = 524，留余量
+/* 52 路输入：8 方向 × (营养 / 同类 / 警报素 / 骸骨 / 继承来的恐惧 / 水温接近度) + 能量 / 年龄 / 半径 / 邻居相对体积
+    4 路输出：横向、纵向、分泌、静息 */
+const NIN_OLD = 44;            // v34 及以前的输入数（存档迁移用）
+const NIN = 52, NH = 10, NOUT = 4;
+const GLEN = 640;   // 30(性状+恐惧) + 574(4 输出脑) = 604，留余量
 const TRAIT = 30;                 // 前 22 字节是性状，22~29 是继承来的「恐惧罗盘」
 const FEAR = 22;                  // 恐惧罗盘所在字节
 const BRAIN = TRAIT;              // 之后是神经权重
 const BRAIN_LEN = NH * NIN + NH + NOUT * NH + NOUT;
 const DIRS = 8;
+const TEMP_IN = DIRS * 5 + 4;  // 第 6 个「味道」：8 个方向的水温（从 44 开始）
+
+/* 旧版（44 输入）基因组 → 新版（52 输入）：每一行 W1 后面补 8 个近乎零的「水温」权重，
+   其它字节原样平移。旧生物的脑因此一分不差地保留，同时多出了学「趋温」的旋钮 */
+function migrateGenomeBytes(u8) {
+  if (!u8 || u8.length !== GLEN) throw new Error('基因长度不对：' + (u8 ? u8.length : 0));
+  const out = new Uint8Array(GLEN);
+  out.set(u8.subarray(0, TRAIT));
+  const s0 = TRAIT;
+  const oldB1 = s0 + NH * NIN_OLD, newB1 = s0 + NH * NIN;
+  const oldW2 = oldB1 + NH, newW2 = newB1 + NH;
+  const oldB2 = oldW2 + NOUT * NH, newB2 = newW2 + NOUT * NH;
+  for (let h = 0; h < NH; h++) {
+    out.set(u8.subarray(s0 + h * NIN_OLD, s0 + h * NIN_OLD + NIN_OLD), s0 + h * NIN);
+    out.fill(128, s0 + h * NIN + NIN_OLD, s0 + h * NIN + NIN);
+  }
+  out.set(u8.subarray(oldB1, oldB1 + NH), newB1);
+  out.set(u8.subarray(oldW2, oldW2 + NOUT * NH), newW2);
+  out.set(u8.subarray(oldB2, oldB2 + NOUT), newB2);
+  return out;
+}
+function migrateAncBrain(a) {
+  if (!a || !a.W1) return a;
+  if (a.W1.length === NH * NIN) return a;
+  const W1 = new Float32Array(NH * NIN);
+  for (let h = 0; h < NH; h++) W1.set(a.W1.subarray(h * NIN_OLD, h * NIN_OLD + NIN_OLD), h * NIN);
+  return { W1, W2: a.W2 };
+}
 
 class Genome {
   constructor(bytes) { this.b = bytes; }
@@ -857,6 +886,22 @@ class Genome {
     return Genome.writeBrain(g, br);
   }
 
+  /* 适温种：一个把「趋温」直接写进脑里的种——Z 键放它们，看它们能不能留在喜欢的水里 */
+  static ecotype(opt) {
+    const g = Genome.seeded();
+    g.b[19] = clamp(Math.round(opt * 255), 0, 255);
+    const br = g.brain();
+    const put = (h, ch, dx, dy, w) => {
+      for (let d = 0; d < DIRS; d++) {
+        const a = (d / DIRS) * TAU;
+        br.W1[h * NIN + ch + d] += (Math.cos(a) * dx + Math.sin(a) * dy) * w;
+      }
+    };
+    // 营养趋向（单元 0/1/2）同时听水温的话：食物和水温都合适的方向优先
+    put(0, TEMP_IN, 1, 0, 1.5); put(1, TEMP_IN, 0, 1, 1.5); put(2, TEMP_IN, 0.7, 0.7, 1.3);
+    return Genome.writeBrain(g, br);
+  }
+
   /* 光能种：一只吞下了光、却没有消化的生命——体内住着一个会吃光的小家伙 */
   static photo() {
     const g = Genome.seeded();
@@ -955,6 +1000,15 @@ class Cell {
       inp[DIRS * 3 + d]     = clamp(sampleArr(mem, x, y) * 1.15, 0, 1) * 2 - 1;
       // 怀疑高的人，恐惧的号令会被削弱甚至反过来
       inp[DIRS * 4 + d]     = (this.fear[d] * 2 - 1) * Math.max(0, 1 - 1.25 * this.doubt) * 3.2;
+    }
+    // 第六个味道：水温的「合口味程度」—— 往哪边游，水更接近自己最爱的温度
+    for (let d = 0; d < DIRS; d++) {
+      const a = (d / DIRS) * TAU;
+      const x = this.x + Math.cos(a) * p.sense * 0.55;
+      const y = this.y + Math.sin(a) * p.sense * 0.55;
+      const tw = tempAt(x, y);
+      const close = 1 - Math.min(1, Math.abs(tw - p.tempOpt) / 0.55);
+      inp[TEMP_IN + d] = close * 2 - 1;
     }
     inp[DIRS * 5] = clamp(this.energy / 90, 0, 1) * 2 - 1;
     inp[DIRS * 5 + 1] = clamp(this.age / p.lifespan, 0, 1) * 2 - 1;
@@ -1464,8 +1518,25 @@ function exportAlmanac() {
    7 · 存档与读档：整片海序列化，关掉页面世界也不结束
    ═══════════════════════════════════════════════════════════════ */
 const SAVE_KEY = 'firstLife.world.v21';
-const SAVE_VER = 21;
+const SAVE_VER = 35, SAVE_VER_OLD = 21;
 let lastAutoSave = 0;
+
+function migrateMirrorEntries(arr) {
+  if (!Array.isArray(arr)) return arr;
+  for (const e of arr) {
+    if (e && e.code && e.gver !== SAVE_VER) {
+      try { e.code = b64u8(migrateGenomeBytes(unb64(e.code))); e.gver = SAVE_VER; } catch (err) {}
+    }
+  }
+  return arr;
+}
+function migrateVialObj(v) {
+  if (!v || !v.code) return v;
+  if (v.ver !== SAVE_VER) {
+    try { v.code = b64u8(migrateGenomeBytes(unb64(v.code))); v.ver = SAVE_VER; } catch (err) {}
+  }
+  return v;
+}
 
 function b64u8(u8) {
   let s = '';
@@ -1488,7 +1559,7 @@ function serializeWorld() {
     deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor },
     cold, coldUntil,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
-             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype },
+             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
     nextTectonic, tecUp, tecDown,
     climateSeed, climNext,
@@ -1512,7 +1583,8 @@ function serializeWorld() {
 }
 
 function loadWorld(d) {
-  if (!d || d.ver !== SAVE_VER) throw new Error('bad save version');
+  if (!d || (d.ver !== SAVE_VER && d.ver !== SAVE_VER_OLD)) throw new Error('bad save version');
+  const oldGen = d.ver !== SAVE_VER;
   cells = []; newborns = []; puffs = []; events = [];
   lineage.clear(); chronicle.length = 0; species.length = 0; speciesTimer = 0;
   closeInspector();
@@ -1525,7 +1597,7 @@ function loadWorld(d) {
   sawDoubt = !!f.sawDoubt; sawLie = !!f.sawLie; sawLander = !!f.sawLander; sawMulti = !!f.sawMulti;
   sawBare = !!f.sawBare; sawSea = !!f.sawSea; sawEndo = !!f.sawEndo; sawRest = !!f.sawRest;
   sawLamarck = !!f.sawLamarck; sawSpecies = !!f.sawSpecies; sawHighStand = !!f.sawHighStand;
-  sawEcotype = !!f.sawEcotype;
+  sawEcotype = !!f.sawEcotype; sawThermo = !!f.sawThermo;
   legendMatch = d.legendMatch; legendsBroken = d.legendsBroken;
   speciesEstablished = d.speciesEstablished; speciesLogT = d.speciesLogT;
   glacialCycles = d.glacialCycles;
@@ -1537,7 +1609,7 @@ function loadWorld(d) {
   field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
   soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
   if (d.terra) terra.set(unb64(d.terra)); else terra.fill(0);
-  ancestorBrain = d.ancestorBrain ? { W1: unb64f32(d.ancestorBrain.W1), W2: unb64f32(d.ancestorBrain.W2) } : null;
+  ancestorBrain = d.ancestorBrain ? migrateAncBrain({ W1: unb64f32(d.ancestorBrain.W1), W2: unb64f32(d.ancestorBrain.W2) }) : null;
   // 海平面由 simTime 决定：重算岸线，但不重置存下来的地力
   if (simTime > CFG.seaStart) {
     const phase = ((simTime - CFG.seaStart) / CFG.cyclePeriod) * TAU;
@@ -1553,7 +1625,9 @@ function loadWorld(d) {
     }
   }
   for (const cd of d.cells) {
-    const c = new Cell(new Genome(unb64(cd.g)), cd.x, cd.y, cd.r, cd.e, cd.gen, null, cd.pid);
+    let gb = unb64(cd.g);
+    if (oldGen) gb = migrateGenomeBytes(gb);
+    const c = new Cell(new Genome(gb), cd.x, cd.y, cd.r, cd.e, cd.gen, null, cd.pid);
     c.id = cd.id; c.vx = cd.vx; c.vy = cd.vy; c.age = cd.a; c.hue = cd.hue; c.seed = cd.seed;
     c.fear.set(unb64f32(cd.fear)); c.fearBase.set(unb64f32(cd.fb));
     c.doubt = cd.doubt; c.brokeMask = cd.bm; c.restAvg = cd.ra; c.lieAvg = cd.la; c.eaten = cd.eat;
@@ -1606,7 +1680,7 @@ function buildSnapshot() {
     mirror: mirrorBoard.map(e => ({ ...e })),
     throne: throneHex || null,
     dynasty: dynasty.map(e => ({ ...e })),
-    vial: vial ? { code: vial.code, hex: vial.hex, gen: vial.gen, t: vial.t } : null,
+    vial: vial ? { code: vial.code, hex: vial.hex, gen: vial.gen, t: vial.t, ver: SAVE_VER } : null,
   };
   const checksum = fnv1a(JSON.stringify({ world, store }));
   return {
@@ -1643,9 +1717,9 @@ function loadSnapshot(obj, opts) {
     if (obj.checksum && calc !== obj.checksum) throw new Error('校验不符 · 文件被改过或坏了');
     loadWorld(obj.world);
     const s = obj.store || {};
-    if (Array.isArray(s.mirror)) mirrorBoard = s.mirror;
+    if (Array.isArray(s.mirror)) mirrorBoard = migrateMirrorEntries(s.mirror);
     if (Array.isArray(s.dynasty)) dynasty = s.dynasty;
-    vial = s.vial || null;
+    vial = migrateVialObj(s.vial || null);
     setThrone(s.throne || null);
     mirrorBoardSave();
     saveDynasty();
@@ -1659,7 +1733,7 @@ function loadSnapshot(obj, opts) {
     if (!opts.keepRiver && !riverHold) riverRestart();
     return { ok: true, kind: 'snapshot', checksum: calc };
   }
-  if (obj.ver === SAVE_VER) {
+  if (obj.ver === SAVE_VER || obj.ver === SAVE_VER_OLD) {
     loadWorld(obj);
     if (!opts.keepRiver && !riverHold) riverRestart();
     return { ok: true, kind: 'world' };
@@ -1815,6 +1889,7 @@ function handleSaveFile(e) {
 const VIAL_KEY = 'firstLife.vial.v22';
 let vial = null;
 try { vial = JSON.parse(localStorage.getItem(VIAL_KEY) || 'null'); } catch (e) { vial = null; }
+try { if (vial) { migrateVialObj(vial); localStorage.setItem(VIAL_KEY, JSON.stringify(vial)); } } catch (e) {}
 
 function bestCell() {
   let best = null;
@@ -1835,7 +1910,7 @@ function genomeFromCode(code) {
 function extractGenome(idx) {
   const c = (idx == null) ? bestCell() : cells[idx];
   if (!c) { log('这里没有可以抽的生命'); return null; }
-  vial = { code: b64u8(c.gen.b), hex: c.gen.hex(8), gen: c.generation, t: simTime };
+  vial = { code: b64u8(c.gen.b), hex: c.gen.hex(8), gen: c.generation, t: simTime, ver: SAVE_VER };
   try { localStorage.setItem(VIAL_KEY, JSON.stringify(vial)); } catch (e) {}
   log('你把一只生命抽进了基因瓶 · ' + vial.hex + ' · 第 ' + c.generation + ' 代 · 换个世界，看它能不能也活下来');
   return vial;
@@ -1935,7 +2010,7 @@ function mirrorBoardLoad() {
     const raw = localStorage.getItem(MIRROR_KEY);
     if (raw) {
       const d = JSON.parse(raw);
-      if (Array.isArray(d)) mirrorBoard = d;
+      if (Array.isArray(d)) { mirrorBoard = d; migrateMirrorEntries(mirrorBoard); mirrorBoardSave(); }
     }
   } catch (e) {}
 }
@@ -2010,7 +2085,7 @@ function recordMirrorResult(code, meta, r, silent) {
   const prevChamp = mirrorChampion();
   let e = mirrorBoard.find(x => x.hex === meta.hex);
   if (e) {
-    e.code = code; e.runs += 1; e.worlds += n; e.aliveWorlds += alive;
+    e.code = code; e.gver = SAVE_VER; e.runs += 1; e.worlds += n; e.aliveWorlds += alive;
     e.sumPop += sumPop; e.sumGen += sumGen; e.sumLanders += sumLand;
     e.bestPop = Math.max(e.bestPop, bestPop);
     e.bestGen = Math.max(e.bestGen, bestGen);
@@ -2018,6 +2093,7 @@ function recordMirrorResult(code, meta, r, silent) {
   } else {
     e = {
       hex: meta.hex, code, name: seedName(meta.hex), firstGen: meta.gen,
+      gver: SAVE_VER,
       firstSeen: Date.now(), lastT: Date.now(),
       runs: 1, worlds: n, aliveWorlds: alive, sumPop, sumGen, sumLanders: sumLand,
       bestPop, bestGen,
@@ -3339,7 +3415,7 @@ let speciesEstablished = 0;
 let sawSpecies = false;
 let speciesLogT = -99;
 const TEMP_DIM = 1.2;   // 适温在表型空间里的尺度
-let sawEcotype = false;
+let sawEcotype = false, sawThermo = false;
 
 function markerOf(c) {
   // 五个维度：怎么吃、在哪活、是否抱团、体内住着谁、喜欢什么水温（归一化到同一个尺度）
@@ -3442,6 +3518,25 @@ function reclusterSpecies() {
   }
 }
 
+/* 趋温指数：此刻移动方向与「往更接近自己适温的水游」的方向有多一致（-1~1） */
+function thermoAlign() {
+  let s = 0, n = 0;
+  for (const c of cells) {
+    const sp = Math.hypot(c.vx, c.vy);
+    if (sp < 0.05) continue;
+    const eps = 14;
+    const gx = tempAt(c.x + eps, c.y) - tempAt(c.x - eps, c.y);
+    const gy = tempAt(c.x, c.y + eps) - tempAt(c.x, c.y - eps);
+    const gm = Math.hypot(gx, gy);
+    const dT = c.p.tempOpt - tempAt(c.x, c.y);
+    if (gm < 1e-4 || Math.abs(dT) < 0.02) continue;
+    const sgn = dT > 0 ? 1 : -1;
+    s += ((c.vx * gx + c.vy * gy) / (sp * gm)) * sgn;
+    n++;
+  }
+  return n ? s / n : 0;
+}
+
 function updateHUD() {
   const w = watchCell;
   const avgR = pop ? (cells.reduce((s, c) => s + c.r, 0) / pop) : 0;
@@ -3502,7 +3597,12 @@ function updateHUD() {
     else if (c.p.tempOpt > 0.62) ecoWarm++;
     else ecoMid++;
   }
-  const ecoTxt = `<div><span class="k">适温</span><b style="color:#ffcf8a">${(pop ? tOptSum / pop * 100 : 0).toFixed(0)}%</b> <span style="opacity:.4">失配 ${(pop ? tMisSum / pop * 100 : 0).toFixed(0)}% · 拟合 ${(pop ? tFitSum / pop * 100 : 100).toFixed(0)}% · 寒/温/热 ${ecoCold}/${ecoMid}/${ecoWarm}</span></div>`;
+  const thAlign = thermoAlign();
+  if (!sawThermo && pop > 30 && thAlign > 0.25) {
+    sawThermo = true;
+    log('有生命开始朝自己的水温游 · 趋温 ' + (thAlign * 100).toFixed(0) + '%');
+  }
+  const ecoTxt = `<div><span class="k">适温</span><b style="color:#ffcf8a">${(pop ? tOptSum / pop * 100 : 0).toFixed(0)}%</b> <span style="opacity:.4">失配 ${(pop ? tMisSum / pop * 100 : 0).toFixed(0)}% · 拟合 ${(pop ? tFitSum / pop * 100 : 100).toFixed(0)}% · 趋温 ${thAlign >= 0 ? '+' : ''}${(thAlign * 100).toFixed(0)}% · 寒/温/热 ${ecoCold}/${ecoMid}/${ecoWarm}</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -3658,8 +3758,7 @@ function releaseEco() {
   let n = 0;
   for (const [idx, opt] of spots) {
     const bx = ((idx % GW) + 0.5) * GS, by = (((idx / GW) | 0) + 0.5) * GS;
-    const gen = Genome.seeded();
-    gen.b[19] = clamp(Math.round(opt * 255), 0, 255);
+    const gen = Genome.ecotype(opt);
     const p = gen.pheno();
     for (let k = 0; k < 3; k++) {
       const c = new Cell(gen.child(0.01), (bx + rnd(-45, 45) + CFG.world) % CFG.world,
@@ -4033,7 +4132,7 @@ function reset() {
   sawHighStand = false;
   nextTectonic = CFG.tecFirst; tecUp = 0; tecDown = 0;
   species.length = 0; speciesTimer = 0; speciesEstablished = 0; sawSpecies = false;
-  sawEcotype = false;
+  sawEcotype = false; sawThermo = false;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -4274,6 +4373,8 @@ window.__LIFE__ = {
         warm: cells.filter(c => c.p.tempOpt > 0.62).length,
       },
       resting: cells.filter(c => c.out[3] > 0.5).length,
+      thermo: +thermoAlign().toFixed(3),
+      sawThermo,
       lamarck: sawLamarck,
       species: species.filter(s => s.est === 1).length,
       speciesTop: +((species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0]?.n || 0) / Math.max(1, pop)).toFixed(3),
@@ -4346,6 +4447,24 @@ window.__LIFE__ = {
   disaster() {
     return { cold: +cold.toFixed(3), coldUntil: +coldUntil.toFixed(1), coldLeft: +Math.max(0, coldUntil - simTime).toFixed(1),
              meteorCount, coldCount, shocks: shocks.length, meteorDeaths: deathBy.meteor };
+  },
+  thermoDebug() {
+    let n = 0, sum = 0, gmSum = 0, dtSum = 0, skipSp = 0, skipGm = 0, skipDt = 0;
+    for (const c of cells) {
+      const sp = Math.hypot(c.vx, c.vy);
+      if (sp < 0.05) { skipSp++; continue; }
+      const eps = 14;
+      const gx = tempAt(c.x + eps, c.y) - tempAt(c.x - eps, c.y);
+      const gy = tempAt(c.x, c.y + eps) - tempAt(c.x, c.y - eps);
+      const gm = Math.hypot(gx, gy);
+      const dT = c.p.tempOpt - tempAt(c.x, c.y);
+      if (gm < 1e-4) { skipGm++; continue; }
+      if (Math.abs(dT) < 0.02) { skipDt++; continue; }
+      const sgn = dT > 0 ? 1 : -1;
+      sum += ((c.vx * gx + c.vy * gy) / (sp * gm)) * sgn;
+      gmSum += gm; dtSum += Math.abs(dT); n++;
+    }
+    return { n, skipSp, skipGm, skipDt, mean: n ? sum / n : 0, gm: n ? gmSum / n : 0, dt: n ? dtSum / n : 0 };
   },
   temperature() {
     let occ = 0;

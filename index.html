@@ -165,7 +165,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · T 谱系树（M 换维度）· S 存档 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · E 世界志 · T 谱系树（M 换维度）· S 存档 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -1115,6 +1115,113 @@ function exportChronicle() {
   a.download = `first-life-chronicle-${Date.now()}.txt`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ── 史官：把当前世界的一切写成一页可离线打开的《世界志》 ── */
+function almEsc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function almSpark() {
+  const arr = hist.pop.length ? hist.pop : [0, 0];
+  const n = arr.length;
+  const maxP = Math.max(10, ...arr);
+  const W0 = 640, H0 = 120, pad = 6;
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const x = pad + (i / Math.max(1, n - 1)) * (W0 - pad * 2);
+    const y = H0 - pad - (arr[i] / maxP) * (H0 - pad * 2);
+    pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+  }
+  return `<svg viewBox="0 0 ${W0} ${H0}" preserveAspectRatio="none" style="width:100%;height:120px;background:#071316;border-radius:6px">` +
+    `<polyline fill="none" stroke="#6ff0cf" stroke-width="1.6" points="${pts.join(' ')}"/></svg>`;
+}
+
+function almanacHTML() {
+  const st = window.__LIFE__.stats();
+  const sp = window.__LIFE__.speciesList();
+  const reigns = computeReigns();
+  const champ = mirrorChampion();
+  const groups = mirrorFamilies();
+  const board = mirrorBoard.slice().sort((a, b) => mirrorScore(b) - mirrorScore(a));
+  const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
+  const statRows = [
+    ['存活', st.pop + ' / ' + CFG.maxPop],
+    ['最高世代', st.maxGeneration],
+    ['世界时间', fmtClock(st.time)],
+    ['出生 / 死亡', st.births + ' / ' + st.deaths],
+    ['平均半径 / 能量', st.avgR + ' / ' + st.avgE],
+    ['营养存量', (st.nutrient * 100).toFixed(1) + '%'],
+    ['捕食者', st.carn + '（咬合 ' + st.avgBite + '）'],
+    ['登陆者 / 地力 / 旱地', st.landers + ' / ' + (st.soil * 100).toFixed(0) + '% / ' + (st.bare * 100).toFixed(0) + '%'],
+    ['海平面 / 冰期', (st.sea * 100).toFixed(0) + '% / 第 ' + st.cycles + ' 轮'],
+    ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
+    ['物种', st.species],
+    ['怀疑 / 恐惧', (st.doubt * 100).toFixed(0) + '% / ' + (st.fear * 100).toFixed(0) + '%'],
+  ];
+  let h = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>世界志 · 第一生命</title>
+<style>
+  body { margin:0; background:#050d10; color:#c9efe4; font:13px/1.7 "Microsoft YaHei",system-ui,sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 28px 22px 60px; }
+  h1 { font-weight:300; letter-spacing:.35em; font-size:26px; margin:0 0 4px; color:#eafff8; }
+  .sub { opacity:.5; font-size:11px; letter-spacing:.2em; margin-bottom:24px; }
+  h2 { font-weight:400; font-size:14px; letter-spacing:.18em; color:#8ff0c8; border-bottom:1px solid rgba(120,240,215,.18); padding-bottom:6px; margin:28px 0 10px; }
+  .grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px 18px; }
+  .grid div { display:flex; justify-content:space-between; border-bottom:1px dashed rgba(120,240,215,.1); padding:3px 0; }
+  .grid b { font-weight:400; color:#6ff0cf; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td, th { text-align:left; padding:4px 6px; border-bottom:1px dashed rgba(120,240,215,.09); vertical-align:top; }
+  th { opacity:.5; font-weight:400; }
+  .ci em { font-style:normal; opacity:.45; margin-right:8px; }
+  .k-species { color:#ffd88a; } .k-mind { color:#d2b2ff; } .k-earth { color:#8fc4ff; } .k-life { color:#8ff0c8; }
+  .crown { color:#ffe08a; } .muted { opacity:.55; } .tag { font-size:11px; opacity:.6; }
+  .chips span { display:inline-block; border:1px solid rgba(120,240,215,.15); border-radius:20px; padding:1px 10px; margin:2px 4px 2px 0; font-size:11px; }
+</style></head><body><div class="wrap">
+<h1>世界志</h1>
+<div class="sub">第一生命 · PRIMORDIAL ONE · 成书 ${almEsc(stamp)} · 此刻世界时间 ${fmtClock(st.time)} · 第 ${st.maxGeneration} 代</div>
+<h2>此刻</h2><div class="grid">`;
+  for (const [k, v] of statRows) h += `<div><span class="muted">${k}</span><b>${almEsc(v)}</b></div>`;
+  h += `</div><h2>人口曲线</h2>` + almSpark();
+  h += `<h2>物种（${sp.length}）</h2>`;
+  if (sp.length) {
+    h += `<table><tr><th>名字</th><th>数量</th><th>咬合</th><th>登陆</th><th>黏着</th><th>内共生</th></tr>` +
+      sp.map(s => `<tr><td>${almEsc(s.name)}</td><td>${s.n}</td><td>${s.bite}</td><td>${s.land}</td><td>${s.stick}</td><td>${s.endo}</td></tr>`).join('') + `</table>`;
+  } else h += `<div class="muted">还没有分化出物种</div>`;
+  h += `<h2>王朝史（${dynasty.length} 场王座战 · ${reigns.length} 位王者）</h2>`;
+  if (reigns.length) {
+    h += reigns.map(r => {
+      const when = new Date(r.start).toLocaleTimeString('zh-CN', { hour12: false });
+      const tail = r.dethronedBy ? `被「${r.dethronedBy.name}」${r.dethronedBy.hex} 击败` : '★ 仍在位';
+      return `<div class="ci${r.current ? ' crown' : ''}"><em>${when}</em>「${almEsc(r.name)}」${r.hex} · 守擂 ${r.wins} 胜${r.ties ? ' · ' + r.ties + ' 平' : ''} · ${tail}</div>`;
+    }).join('');
+    h += `<div class="tag" style="margin-top:8px">最近 ${Math.min(6, dynasty.length)} 场：</div>` +
+      dynasty.slice(-6).reverse().map(e => `<div class="ci"><em>${e.aWins}:${e.bWins}</em>${almEsc(e.chName)}（${e.ch}） vs ${almEsc(e.caName)}（${e.ca}） · ${e.winner === 1 ? '挑战者胜' : e.winner === 0 ? '守擂成功' : '打平'} · ${e.n} 世界 × ${e.secs}s</div>`).join('');
+  } else h += `<div class="muted">还没有打过一场王座战</div>`;
+  h += `<h2>镜界排行榜（${board.length} 支基因 · ${groups.length} 个家族）</h2>`;
+  if (board.length) {
+    h += `<div class="chips">世界之种：${champ ? '★ 「' + almEsc(champ.name) + '」 ' + champ.hex : '—'}</div>`;
+    h += `<table><tr><th>#</th><th>名字</th><th>指纹</th><th>存活</th><th>均存活</th><th>均世代</th><th>上岸</th><th>分</th></tr>` +
+      board.map((e, i) => {
+        const w = Math.max(1, e.worlds);
+        return `<tr${champ && e.hex === champ.hex ? ' class="crown"' : ''}><td>${i + 1}</td><td>「${almEsc(e.name)}」</td><td>${e.hex}</td><td>${e.aliveWorlds}/${e.worlds}</td><td>${(e.sumPop / w).toFixed(0)}</td><td>${(e.sumGen / w).toFixed(1)}</td><td>${(e.sumLanders / w).toFixed(1)}</td><td>${mirrorScore(e).toFixed(0)}</td></tr>`;
+      }).join('') + `</table>`;
+  } else h += `<div class="muted">还没有基因进过镜界</div>`;
+  h += `<h2>编年史（${chronicle.length} 条）</h2>`;
+  h += chronicle.map(e => `<div class="ci k-${chronKind(e.msg)}"><em>${fmtClock(e.t)}</em>${almEsc(e.msg)}</div>`).join('');
+  h += `</div></body></html>`;
+  return h;
+}
+
+function exportAlmanac() {
+  const html = almanacHTML();
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `first-life-almanac-${Date.now()}.html`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  log('史官写完了《世界志》 · 编年史 ' + chronicle.length + ' 条 · 王朝 ' + computeReigns().length + ' 位王者 · 镜界 ' + mirrorBoard.length + ' 支基因');
+  return html.length;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -3262,6 +3369,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
   else if (e.key === 'w' || e.key === 'W') { if (!duelBusy) runDuel(); }
   else if (e.key === 'd' || e.key === 'D') toggleDuel();
+  else if (e.key === 'e' || e.key === 'E') exportAlmanac();
   else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); if (duelOpen) toggleDuel(false); closeInspector(); }
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
@@ -3405,6 +3513,8 @@ window.__LIFE__ = {
   duel: runDuel,
   duelResult() { return duelResult; },
   toggleDuel,
+  almanac: almanacHTML,
+  exportAlmanac,
   dynasty() { return { duels: dynasty.slice(), reigns: computeReigns() }; },
   clearDynasty() { dynasty = []; saveDynasty(); renderDynasty(); },
   replaceSeedWith,

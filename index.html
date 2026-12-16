@@ -316,6 +316,11 @@ const CFG = {
   seaStart: 150,     // 第几秒开始涨水
   cyclePeriod: 300,  // 一轮冰期多少秒（涨满 + 退尽）
   seaAmp: 0.72,      // 海平面最高能涨到多少（0~1）
+  tecFirst: 55,      // 第一次板块运动
+  tecMin: 55,        // 两次板块运动之间最短
+  tecMax: 110,       // 最长
+  tecRMin: 60,       // 板块事件半径（格坐标 px）
+  tecRMax: 130,
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -377,6 +382,9 @@ let landR = CFG.islandR;
 let seaLevel = 0;
 let glacialCycles = 0;
 let sawHighStand = false;
+let coastR = CFG.islandR;   // 上一次重建岸线时的 landR（海平面一小步一小步地退，要攒够了才重建）
+let nextTectonic = 55;
+let tecUp = 0, tecDown = 0;
 function landNow(i, px, py, lr) {
   const t = terra[i];
   if (t === 1) return true;
@@ -385,6 +393,7 @@ function landNow(i, px, py, lr) {
 }
 function initTerrain() {
   landR = CFG.islandR;
+  coastR = landR;
   terra.fill(0);
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
@@ -414,6 +423,66 @@ function rebuildCoast() {
 }
 function lightAt(x, y) {
   return sampleArr(lightMap, x, y);
+}
+
+/* 板块运动：时不时光有一片海床被抬成陆地，或者一片陆沉进海里。
+   抬升落点随机；沉降只能发生在现有的陆地上（不然就只是把海水压得更深）。 */
+function tectonicEvent() {
+  const up = Math.random() < 0.5;
+  const R = rnd(CFG.tecRMin, CFG.tecRMax);
+  let cx, cy;
+  if (up) {
+    cx = rnd(0, CFG.world); cy = rnd(0, CFG.world);
+  } else {
+    const landCells = [];
+    for (let i = 0; i < NCELL; i++) if (landMap[i] > 0.5) landCells.push(i);
+    if (landCells.length) {
+      const idx = landCells[(Math.random() * landCells.length) | 0];
+      cx = ((idx % GW) + 0.5) * GS;
+      cy = (((idx / GW) | 0) + 0.5) * GS;
+    } else { cx = rnd(0, CFG.world); cy = rnd(0, CFG.world); }
+  }
+  let changed = 0, touched = 0;
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
+      const d = Math.hypot(wrapD(px - cx), wrapD(py - cy));
+      if (d > R) continue;
+      const i = gy * GW + gx;
+      const f = 1 - d / R;
+      const wasLand = landMap[i] > 0.5;
+      if (up) {
+        terra[i] = 1; landMap[i] = 1;
+        const want = 0.10 + 0.15 * f;
+        if (soil[i] < want) soil[i] = want;
+        if (field[i] > 0.05) field[i] = 0.05;
+        if (!wasLand) changed++;
+      } else {
+        terra[i] = 2; landMap[i] = 0;
+        soil[i] = 0;
+        if (field[i] < 0.12 * f) field[i] = 0.12 * f;
+        if (wasLand) changed++;
+      }
+      touched++;
+    }
+  }
+  if (up) {
+    tecUp++;
+    log(changed > 0 ? '板块抬升 · 海里长出一片新大陆 · ' + changed + ' 格'
+                    : '板块抬升 · 老陆地上隆起了一座山 · ' + touched + ' 格');
+  } else {
+    tecDown++;
+    log(changed > 0 ? '板块沉降 · 一片陆地沉进了海里 · ' + changed + ' 格'
+                    : '板块沉降 · 海床又压低了一分 · ' + touched + ' 格');
+  }
+  shocks.push({ x: cx, y: cy, t: 0, r: R, hue: up ? 42 : 200 });
+  for (let k = 0; k < 10; k++) {
+    const a = (k / 10) * TAU;
+    brushDots.push({ x: (cx + Math.cos(a) * R + CFG.world) % CFG.world,
+                     y: (cy + Math.sin(a) * R + CFG.world) % CFG.world,
+                     hue: up ? 38 : 198, r: 34, t: 0 });
+  }
+  return { up, x: cx, y: cy, r: R, changed, touched };
 }
 function onLand(x, y) {
   return sampleArr(landMap, x, y) > 0.5;
@@ -1179,7 +1248,7 @@ function fmtClock(t) {
 function chronKind(msg) {
   if (/物种|分化|灭绝|活下来/.test(msg)) return 'species';
   if (/传说|撒谎|谎言|怀疑|恐惧|学会|写进染色体|用进废退/.test(msg)) return 'mind';
-  if (/海平面|冰期|岛|岸线|陆地|地力|旱地/.test(msg)) return 'earth';
+  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山/.test(msg)) return 'earth';
   return 'life';
 }
 
@@ -1250,6 +1319,7 @@ function almanacHTML() {
     ['捕食者', st.carn + '（咬合 ' + st.avgBite + '）'],
     ['登陆者 / 地力 / 旱地', st.landers + ' / ' + (st.soil * 100).toFixed(0) + '% / ' + (st.bare * 100).toFixed(0) + '%'],
     ['海平面 / 冰期', (st.sea * 100).toFixed(0) + '% / 第 ' + st.cycles + ' 轮'],
+    ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
     ['物种', st.species],
     ['怀疑 / 恐惧', (st.doubt * 100).toFixed(0) + '% / ' + (st.fear * 100).toFixed(0) + '%'],
@@ -1349,6 +1419,7 @@ function serializeWorld() {
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
+    nextTectonic, tecUp, tecDown,
     field: b64f32(field), sig: b64f32(sig), bioField: b64f32(bioField), soil: b64f32(soil), mem: b64f32(mem),
     terra: b64u8(terra),
     ancestorBrain: ancestorBrain ? { W1: b64f32(ancestorBrain.W1), W2: b64f32(ancestorBrain.W2) } : null,
@@ -1385,6 +1456,8 @@ function loadWorld(d) {
   legendMatch = d.legendMatch; legendsBroken = d.legendsBroken;
   speciesEstablished = d.speciesEstablished; speciesLogT = d.speciesLogT;
   glacialCycles = d.glacialCycles;
+  nextTectonic = d.nextTectonic != null ? d.nextTectonic : simTime + rnd(CFG.tecMin, CFG.tecMax);
+  tecUp = d.tecUp || 0; tecDown = d.tecDown || 0;
   field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
   soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
   if (d.terra) terra.set(unb64(d.terra)); else terra.fill(0);
@@ -1395,6 +1468,7 @@ function loadWorld(d) {
     seaLevel = CFG.seaAmp * (1 - Math.cos(phase)) * 0.5;
     landR = CFG.islandR * (1 - 0.9 * seaLevel);
   } else { seaLevel = 0; landR = CFG.islandR; }
+  coastR = landR;
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
@@ -2319,11 +2393,16 @@ function step(dt) {
       log('冰期第 ' + (cyc + 1) + ' 轮开始 · 海退到了最低');
     }
     landR = CFG.islandR * (1 - 0.9 * seaLevel);
-    if (Math.abs(landR - prev) > 1.5) rebuildCoast();
+    if (Math.abs(landR - coastR) > 1.5) { rebuildCoast(); coastR = landR; }
     if (!sawHighStand && seaLevel > CFG.seaAmp * 0.93) {
       sawHighStand = true;
       log('海涨到了最高 · 岛只剩下中间一小块');
     }
+  }
+  // 板块运动：每过一阵子，一片海床被抬成陆地，或一片陆沉进海里
+  if (simTime >= nextTectonic) {
+    nextTectonic = simTime + rnd(CFG.tecMin, CFG.tecMax);
+    tectonicEvent();
   }
   stepField(dt);
   stepSig(dt);
@@ -2845,11 +2924,12 @@ function draw(t) {
     const k = s.t / 2.6;
     const px = cam.x + wrapD(s.x - cam.x), py = cam.y + wrapD(s.y - cam.y);
     const rr = s.r * (0.2 + 0.9 * k);
+    const hue = s.hue == null ? 30 : s.hue;
     ctx.globalCompositeOperation = 'lighter';
-    ctx.strokeStyle = `rgba(255,196,126,${((1 - k) * 0.75).toFixed(3)})`;
+    ctx.strokeStyle = `hsla(${hue}, 85%, 70%, ${((1 - k) * 0.75).toFixed(3)})`;
     ctx.lineWidth = 5 * (1 - k) + 0.8;
     ctx.beginPath(); ctx.arc(px, py, rr, 0, TAU); ctx.stroke();
-    ctx.strokeStyle = `rgba(255,244,214,${((1 - k) * 0.5).toFixed(3)})`;
+    ctx.strokeStyle = `hsla(${hue}, 90%, 88%, ${((1 - k) * 0.5).toFixed(3)})`;
     ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.arc(px, py, rr * 0.66, 0, TAU); ctx.stroke();
     ctx.globalCompositeOperation = 'source-over';
@@ -3344,6 +3424,7 @@ function updateHUD() {
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
 <div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地占世界 ${(landN / NCELL * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
+<div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -3800,6 +3881,7 @@ function reset() {
   seaLevel = 0;
   glacialCycles = 0;
   sawHighStand = false;
+  nextTectonic = CFG.tecFirst; tecUp = 0; tecDown = 0;
   species.length = 0; speciesTimer = 0; speciesEstablished = 0; sawSpecies = false;
   sawCulture = false;
   sawStale = false;
@@ -4020,6 +4102,7 @@ window.__LIFE__ = {
       bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
       landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
+      tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
       resting: cells.filter(c => c.out[3] > 0.5).length,
@@ -4078,6 +4161,7 @@ window.__LIFE__ = {
   toggleRiver,
   meteor,
   coldSnap,
+  tectonic: tectonicEvent,
   paintStroke(mode, pts) {
     if (!Array.isArray(pts) || !pts.length) return null;
     const pm = (mode === 'poison' || mode === 'meteor' || mode === 'raise' || mode === 'sink') ? mode : 'feed';

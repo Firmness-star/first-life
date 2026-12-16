@@ -157,6 +157,30 @@
   #duel .verdict { margin-top: 6px; font-size: 11px; letter-spacing: .08em; }
   #duel .verdict.champ { color: #ffe08a; }
   #duel .verdict.chal { color: #a9d8ff; }
+  /* 世界快照 */
+  #snap {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 440px; max-width: 92vw; display: none; z-index: 9;
+    padding: 10px 12px 10px;
+    background: linear-gradient(180deg, rgba(6,18,22,.95), rgba(4,12,16,.97));
+    border: 1px solid rgba(120,240,215,.18); border-radius: 10px;
+    backdrop-filter: blur(9px); box-shadow: 0 18px 50px rgba(0,0,0,.6);
+    font-size: 10px; letter-spacing: .05em; color: #b8eee2;
+  }
+  #snap.on { display: block; animation: fadein .25s ease forwards; }
+  #snap .th { opacity: .55; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  #snap .th b { font-weight: 400; opacity: .7; cursor: pointer; }
+  #snap .th b:hover { opacity: 1; }
+  #snap .srow { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0;
+                border-bottom: 1px dashed rgba(120,240,215,.09); line-height: 1.6; }
+  #snap .srow span { opacity: .5; white-space: nowrap; }
+  #snap .srow b { font-weight: 400; color: #8ff0c8; text-align: right; }
+  #snap .srow.gold b { color: #ffe08a; }
+  #snap .btns { display: flex; gap: 10px; margin-top: 10px; }
+  #snap .btns b { flex: 1; text-align: center; padding: 5px 0; border: 1px solid rgba(120,240,215,.22);
+                  border-radius: 6px; font-weight: 400; letter-spacing: .08em; cursor: pointer; }
+  #snap .btns b:hover { background: rgba(120,240,215,.08); }
+  #snap .tl { opacity: .42; margin-top: 8px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -165,7 +189,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · E 世界志 · T 谱系树（M 换维度）· S 存档 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · E 世界志 · G 快照 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -188,6 +212,12 @@
   <div class="mi" id="duelBody"></div>
   <div class="tl" id="duelLg"></div>
   <div class="bd" id="duelBoard"></div>
+</div>
+<div id="snap">
+  <div class="th"><span>世界快照 · 整片海、所有基因和全部历史装进一个文件</span><b id="snapX">关闭</b></div>
+  <div id="snapBody"></div>
+  <div class="btns"><b id="snapDl">下载快照 .json</b><b id="snapOpen">载入快照…</b></div>
+  <div class="tl" id="snapLg"></div>
 </div>
 <input type="file" id="saveFile" accept=".json,application/json" style="display:none">
 <div id="title">
@@ -1339,29 +1369,129 @@ function persistLocal() {
 }
 function clearLocalSave() { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} }
 
-function downloadWorld() {
-  const blob = new Blob([JSON.stringify(serializeWorld())], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `first-life-world-${fmtClock(simTime).replace(':', 'm')}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-  log('你把这个世界存进了一份文件 · 第 ' + maxGeneration + ' 代');
+/* ── 世界快照：一个可验证的 JSON，装下世界 + 全部记忆 ── */
+function fnv1a(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return ('00000000' + h.toString(16)).slice(-8);
 }
 
-function openSaveFile() { document.getElementById('saveFile').click(); }
-function handleSaveFile(e) {
-  const file = e.target.files[0];
+function buildSnapshot() {
+  const world = serializeWorld();
+  const store = {
+    mirror: mirrorBoard.map(e => ({ ...e })),
+    throne: throneHex || null,
+    dynasty: dynasty.map(e => ({ ...e })),
+    vial: vial ? { code: vial.code, hex: vial.hex, gen: vial.gen, t: vial.t } : null,
+  };
+  const checksum = fnv1a(JSON.stringify({ world, store }));
+  return {
+    kind: 'first-life-snapshot', v: 27,
+    createdAt: new Date().toISOString(),
+    checksum,
+    meta: {
+      t: +simTime.toFixed(1), gen: maxGeneration, pop: cells.length,
+      species: species.filter(s => s.est === 1).length, chronicle: chronicle.length,
+      lineage: lineage.size, champion: throneHex || null, dynasty: dynasty.length,
+    },
+    world, store,
+  };
+}
+
+function downloadSnapshot() {
+  const snap = buildSnapshot();
+  const blob = new Blob([JSON.stringify(snap)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `first-life-snapshot-${fmtClock(simTime).replace(':', 'm')}-g${maxGeneration}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  log('你把这个世界打成了一只快照 · 第 ' + maxGeneration + ' 代 · ' + cells.length + ' 只 · 校验 ' + snap.checksum);
+  renderSnap();
+  return snap;
+}
+
+function loadSnapshot(obj) {
+  if (!obj || typeof obj !== 'object') throw new Error('这不是一个快照文件');
+  if (obj.kind === 'first-life-snapshot') {
+    const calc = fnv1a(JSON.stringify({ world: obj.world, store: obj.store || {} }));
+    if (obj.checksum && calc !== obj.checksum) throw new Error('校验不符 · 文件被改过或坏了');
+    loadWorld(obj.world);
+    const s = obj.store || {};
+    if (Array.isArray(s.mirror)) mirrorBoard = s.mirror;
+    if (Array.isArray(s.dynasty)) dynasty = s.dynasty;
+    vial = s.vial || null;
+    setThrone(s.throne || null);
+    mirrorBoardSave();
+    saveDynasty();
+    try {
+      if (vial) localStorage.setItem(VIAL_KEY, JSON.stringify(vial));
+      else localStorage.removeItem(VIAL_KEY);
+    } catch (e) {}
+    renderMirrorBoard();
+    renderDynasty();
+    renderSnap();
+    return { ok: true, kind: 'snapshot', checksum: calc };
+  }
+  if (obj.ver === SAVE_VER) { loadWorld(obj); return { ok: true, kind: 'world' }; }
+  throw new Error('读不出这个文件（未知格式或版本）');
+}
+
+let snapOpen = false;
+function renderSnap() {
+  const el = document.getElementById('snapBody');
+  if (!el) return;
+  const snap = buildSnapshot();
+  const rows = [
+    ['世界时间 / 最高世代', fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代'],
+    ['存活 / 上限 · 物种', cells.length + ' / ' + CFG.maxPop + ' · ' + snap.meta.species],
+    ['编年史 / 谱系节点', chronicle.length + ' 条 · ' + lineage.size + ' 个节点'],
+    ['镜界排行榜 · 世界之种', mirrorBoard.length + ' 支 · ' + (throneHex ? '★ ' + throneHex : '—')],
+    ['王朝史', dynasty.length + ' 场王座战 · ' + computeReigns().length + ' 位王者'],
+    ['基因瓶', vial ? '「' + vial.hex + '」· 第 ' + vial.gen + ' 代' : '空'],
+    ['快照大小 / 校验', JSON.stringify(snap).length + ' 字节 · ' + snap.checksum],
+  ];
+  el.innerHTML = rows.map(([k, v]) => `<div class="srow${/校验|世界之种/.test(k) ? ' gold' : ''}"><span>${k}</span><b>${v}</b></div>`).join('');
+  const lg = document.getElementById('snapLg');
+  if (lg) lg.textContent = '快照 = 整片海 + 全部基因 + 编年史 + 镜界排行榜 + 王朝史 + 基因瓶 · 拖一个 .json 到窗口也能读';
+}
+
+function toggleSnap(force) {
+  snapOpen = force === undefined ? !snapOpen : !!force;
+  if (snapOpen) {
+    if (mirrorOpen) toggleMirror(false);
+    if (duelOpen) toggleDuel(false);
+    if (chronOpen) toggleChronicle(false);
+    if (lineageOpen) toggleTree();
+    closeInspector();
+  }
+  const el = document.getElementById('snap');
+  if (el) el.classList.toggle('on', snapOpen);
+  if (snapOpen) renderSnap();
+  return snapOpen;
+}
+
+function readSaveFile(file) {
   if (!file) return;
   const rd = new FileReader();
   rd.onload = () => {
     try {
-      loadWorld(JSON.parse(rd.result));
-      log('从一个存档里醒来 · ' + fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代 · ' + cells.length + ' 只');
+      const obj = JSON.parse(rd.result);
+      const r = loadSnapshot(obj);
+      log((r.kind === 'snapshot' ? '从一份快照里醒来 · ' + (r.checksum ? '校验 ' + r.checksum + ' · ' : '') : '从一个存档里醒来 · ') +
+          fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代 · ' + cells.length + ' 只');
       persistLocal();
-    } catch (err) { log('这个存档读不出来 · ' + (err.message || err)); }
+    } catch (err) { log('这个文件读不出来 · ' + (err.message || err)); }
   };
   rd.readAsText(file);
+}
+
+function openSaveFile() { document.getElementById('saveFile').click(); }
+function handleSaveFile(e) {
+  readSaveFile(e.target.files[0]);
   e.target.value = '';
 }
 
@@ -3362,15 +3492,16 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); paused = !paused; }
   else if (e.key === 'f' || e.key === 'F') follow = !follow;
   else if (e.key === 'r' || e.key === 'R') { reset(); clearLocalSave(); }
-  else if (e.key === 's' || e.key === 'S') downloadWorld();
+  else if (e.key === 's' || e.key === 'S') downloadSnapshot();
   else if (e.key === 'o' || e.key === 'O') openSaveFile();
+  else if (e.key === 'g' || e.key === 'G') toggleSnap();
   else if (e.key === 'k' || e.key === 'K') extractGenome();
   else if (e.key === 'v' || e.key === 'V') releaseVial();
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
   else if (e.key === 'w' || e.key === 'W') { if (!duelBusy) runDuel(); }
   else if (e.key === 'd' || e.key === 'D') toggleDuel();
   else if (e.key === 'e' || e.key === 'E') exportAlmanac();
-  else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); if (duelOpen) toggleDuel(false); closeInspector(); }
+  else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); if (duelOpen) toggleDuel(false); if (snapOpen) toggleSnap(false); closeInspector(); }
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
@@ -3398,6 +3529,15 @@ canvas.addEventListener('pointerdown', e => {
 
 document.getElementById('chronDl').addEventListener('click', exportChronicle);
 document.getElementById('saveFile').addEventListener('change', handleSaveFile);
+document.getElementById('snapDl').addEventListener('click', downloadSnapshot);
+document.getElementById('snapOpen').addEventListener('click', openSaveFile);
+document.getElementById('snapX').addEventListener('click', () => toggleSnap(false));
+window.addEventListener('dragover', e => { e.preventDefault(); });
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) readSaveFile(f);
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) persistLocal(); });
 window.addEventListener('beforeunload', persistLocal);
 reset();
@@ -3494,6 +3634,10 @@ window.__LIFE__ = {
   chronicle() { return chronicle.map(e => ({ t: +e.t.toFixed(1), gen: e.gen, msg: e.msg })); },
   toggleChronicle,
   serialize() { return serializeWorld(); },
+  snapshot() { return buildSnapshot(); },
+  exportSnapshot: downloadSnapshot,
+  loadSnapshot,
+  toggleSnap,
   loadWorld,
   persist: persistLocal,
   clearSave() { clearLocalSave(); },

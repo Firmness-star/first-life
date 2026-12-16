@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -321,6 +321,8 @@ const CFG = {
   tecMax: 110,       // 最长
   tecRMin: 60,       // 板块事件半径（格坐标 px）
   tecRMax: 130,
+  climDrift: 0.010,  // 温度图每秒漂移多少格
+  climEvery: 1.0,    // 温度场每多少秒重算一次
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -343,12 +345,67 @@ const terra = new Uint8Array(NCELL);
 const mem = new Float32Array(NCELL);
 const memTmp = new Float32Array(NCELL);
 let memPeak = 0, memMean = 0, memHot = 0, sigMax = 0;
+/* 第六张场：温度（缓慢漂移的气候带；0.5 是中性，<0.5 寒流，>0.5 暖流） */
+const temp = new Float32Array(NCELL);
+let climateSeed = (Math.random() * 1e6) | 0;
+let climNext = 0;
+let tempMean = 0.5, tempMin = 0, tempMax = 1, tempOcc = 0.5;
+let climateOverlay = false;
+
+function tempAtGrid(gx, gy, t, s) {
+  const ph = t * CFG.climDrift;
+  const n1 = tileNoise(((gx + ph) / GW) * 6, (gy / GH) * 6, 6, s);
+  const n2 = tileNoise(((gx + ph * 1.4) / GW) * 13, (gy / GH) * 13, 13, s + 37);
+  return clamp(0.65 * n1 + 0.35 * n2, 0, 1);
+}
+function paintClimate() {
+  const d = timg.data;
+  for (let i = 0; i < NCELL; i++) {
+    const t = temp[i], o = i * 4;
+    if (t >= 0.5) {
+      const a = Math.min(1, (t - 0.5) * 2.2);
+      d[o] = 255; d[o + 1] = 118 + a * 26; d[o + 2] = 44; d[o + 3] = (a * 150) | 0;
+    } else {
+      const a = Math.min(1, (0.5 - t) * 2.2);
+      d[o] = 40; d[o + 1] = 128 + a * 30; d[o + 2] = 255; d[o + 3] = (a * 150) | 0;
+    }
+  }
+  tctx.putImageData(timg, 0, 0);
+}
+function recomputeClimate() {
+  let sum = 0, mn = 1, mx = 0;
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const v = tempAtGrid(gx, gy, simTime, climateSeed);
+      temp[gy * GW + gx] = v;
+      sum += v; if (v < mn) mn = v; if (v > mx) mx = v;
+    }
+  }
+  tempMean = sum / NCELL; tempMin = mn; tempMax = mx;
+  paintClimate();
+}
+function tempAt(x, y) { return sampleArr(temp, x, y); }
 
 /* 分形噪声种子（营养分布） */
 function valueNoise(x, y, s) {
   const xi = Math.floor(x), yi = Math.floor(y);
   const xf = x - xi, yf = y - yi;
   const h = (a, b) => {
+    let n = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(s, 1274126177);
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+
+/* 环面噪声：晶格在周期 per 上首尾相接，不会在世界的接缝处断掉 */
+function tileNoise(x, y, per, s) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const h = (a, b) => {
+    a = ((a % per) + per) % per; b = ((b % per) + per) % per;
     let n = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(s, 1274126177);
     n = Math.imul(n ^ (n >>> 13), 1274126177);
     return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
@@ -928,6 +985,9 @@ class Cell {
 
     this.sense();
     this.think();
+    // 气候：寒流里慢而省，暖流里快而费
+    const tl = sampleArr(temp, this.x, this.y);
+    this.tloc = tl;
 
     // 运动
     // 两栖的代价：上了岸的身体在水里笨，在水里的身体在岸上笨
@@ -936,8 +996,9 @@ class Cell {
     const rest = Math.max(0, this.out[3]);
     this.restAvg += (rest - this.restAvg) * Math.min(1, dt * 0.4);
     if (rest > 0.8 && !sawRest) { sawRest = true; log('有生命学会了停下来 · 松开油门，把自己烧得慢一点'); }
-    const tvx = this.out[0] * p.speed * 62 * amphi * (1 - 0.55 * rest);
-    const tvy = this.out[1] * p.speed * 62 * amphi * (1 - 0.55 * rest);
+    const tempSpd = 0.70 + 0.60 * tl;
+    const tvx = this.out[0] * p.speed * 62 * amphi * (1 - 0.55 * rest) * tempSpd;
+    const tvy = this.out[1] * p.speed * 62 * amphi * (1 - 0.55 * rest) * tempSpd;
     const ease = 1 - Math.pow(0.02, dt);
     this.vx = lerp(this.vx, tvx, ease);
     this.vy = lerp(this.vy, tvy, ease);
@@ -991,14 +1052,14 @@ class Cell {
     // 内共生：体内的光合体直接从光里榨能量，越靠近岸越亮
     if (p.endo > 0.02) {
       const lg = lightAt(this.x, this.y);
-      if (lg > 0.02) this.energy += p.endo * lg * CFG.photoGain * dt * (1 - 0.95 * cold);
+      if (lg > 0.02) this.energy += p.endo * lg * CFG.photoGain * dt * (1 - 0.95 * cold) * (0.35 + 1.30 * tl);
     }
 
     // 代谢消耗
     // 怀疑是有成本的：不肯听话的人要多走很多冤枉路
     const base = (0.45 + this.r * 0.70 + p.bite * 0.45 + this.r * 0.12 * this.doubt) / p.eff;
     const move = (this.vx * this.vx + this.vy * this.vy) * 0.0035;
-    this.energy -= (base + move) * (1 - 0.28 * rest) * (1 + 0.22 * cold) * dt;
+    this.energy -= (base + move) * (1 - 0.28 * rest) * (1 + 0.22 * cold) * (0.55 + 0.90 * tl) * dt;
     if (this.energy > 120) this.energy = 120;   // 能量溢出即散热
 
     // ── 咬：只有比别人大、比别人狠，才咬得动 ──
@@ -1108,9 +1169,9 @@ class Cell {
 
     // 生长（用能量换取体积）
     if (this.energy > 50 && this.r < p.maxR) {
-      const grow = Math.min(2.4 * dt, p.maxR - this.r);
+      const grow = Math.min(2.4 * dt * (0.35 + 1.30 * tl), p.maxR - this.r);
       this.r += grow;
-      this.energy -= 30 * dt;
+      this.energy -= 30 * dt * (0.50 + 1.00 * tl);
     }
 
     // 繁殖
@@ -1320,6 +1381,7 @@ function almanacHTML() {
     ['登陆者 / 地力 / 旱地', st.landers + ' / ' + (st.soil * 100).toFixed(0) + '% / ' + (st.bare * 100).toFixed(0) + '%'],
     ['海平面 / 冰期', (st.sea * 100).toFixed(0) + '% / 第 ' + st.cycles + ' 轮'],
     ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
+    ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
     ['物种', st.species],
     ['怀疑 / 恐惧', (st.doubt * 100).toFixed(0) + '% / ' + (st.fear * 100).toFixed(0) + '%'],
@@ -1420,6 +1482,7 @@ function serializeWorld() {
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
     nextTectonic, tecUp, tecDown,
+    climateSeed, climNext,
     field: b64f32(field), sig: b64f32(sig), bioField: b64f32(bioField), soil: b64f32(soil), mem: b64f32(mem),
     terra: b64u8(terra),
     ancestorBrain: ancestorBrain ? { W1: b64f32(ancestorBrain.W1), W2: b64f32(ancestorBrain.W2) } : null,
@@ -1458,6 +1521,9 @@ function loadWorld(d) {
   glacialCycles = d.glacialCycles;
   nextTectonic = d.nextTectonic != null ? d.nextTectonic : simTime + rnd(CFG.tecMin, CFG.tecMax);
   tecUp = d.tecUp || 0; tecDown = d.tecDown || 0;
+  climateSeed = d.climateSeed != null ? d.climateSeed : (Math.random() * 1e6) | 0;
+  climNext = d.climNext != null ? d.climNext : simTime + CFG.climEvery;
+  recomputeClimate();
   field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
   soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
   if (d.terra) terra.set(unb64(d.terra)); else terra.fill(0);
@@ -2270,12 +2336,12 @@ function stepField(dt) {
     const f = field[i];
     // 浅滩有光，藻长得快；深渊只有从上面沉下来的东西；岸上堆的是腐殖
     // 岸上的再生要乘「地力」：吃秃了的地，长不出东西了
-    const grow = g * (0.35 + lightMap[i] * 1.15) * (1 + landMap[i] * CFG.landFood * soil[i]);
+    const grow = g * (0.35 + lightMap[i] * 1.15) * (1 + landMap[i] * CFG.landFood * soil[i]) * (0.55 + 0.90 * temp[i]);
     field[i] = f + grow * (1 - f) * (0.30 + f * f);
     if (landMap[i] > 0.5 && soil[i] < 1) soil[i] += 0.005 * dt * (1 - soil[i]);
   }
 
-  if (Math.random() < CFG.bloom * dt * (1 - 0.85 * cold)) {
+  if (Math.random() < CFG.bloom * dt * (1 - 0.85 * cold) * (0.45 + 1.10 * tempMean)) {
     const cx = (Math.random() * GW) | 0, cy = (Math.random() * GH) | 0;
     const rad = 6 + Math.random() * 12, amt = rnd(0.40, 0.85);
     for (let j = -rad; j <= rad; j++) {
@@ -2403,6 +2469,11 @@ function step(dt) {
   if (simTime >= nextTectonic) {
     nextTectonic = simTime + rnd(CFG.tecMin, CFG.tecMax);
     tectonicEvent();
+  }
+  // 气候带：缓慢漂移的温度场（每秒重算一次）
+  if (simTime >= climNext) {
+    climNext = simTime + CFG.climEvery;
+    recomputeClimate();
   }
   stepField(dt);
   stepSig(dt);
@@ -2586,6 +2657,12 @@ function paintField() {
   fctx.putImageData(fimg, 0, 0);
 }
 
+/* 温度场：寒流蓝、暖流橙（按 Q 才画到屏幕上） */
+const tcv = document.createElement('canvas');
+tcv.width = GW; tcv.height = GH;
+const tctx = tcv.getContext('2d');
+const timg = tctx.createImageData(GW, GH);
+
 /* 警报素场：紫红色，只在本帧真的有人喊过时才重画 */
 const scv = document.createElement('canvas');
 scv.width = GW; scv.height = GH;
@@ -2710,6 +2787,14 @@ function blitField(scale) {
       for (let kx = kx0; kx <= kx1; kx++)
         f2ctx.drawImage(mcv, 0, 0, GW, GH, kx * CFG.world, ky * CFG.world, CFG.world, CFG.world);
     f2ctx.globalAlpha = 1;
+    f2ctx.globalCompositeOperation = 'source-over';
+  }
+  // 温度图（Q 开关）：寒流蓝 / 暖流橙
+  if (climateOverlay) {
+    f2ctx.globalCompositeOperation = 'lighter';
+    for (let ky = ky0; ky <= ky1; ky++)
+      for (let kx = kx0; kx <= kx1; kx++)
+        f2ctx.drawImage(tcv, 0, 0, GW, GH, kx * CFG.world, ky * CFG.world, CFG.world, CFG.world);
     f2ctx.globalCompositeOperation = 'source-over';
   }
   f2ctx.restore();
@@ -3131,6 +3216,7 @@ function renderInspector() {
 <div class="row"><i>世代</i><span>G${c.generation}</span></div>
 <div class="row"><i>年龄</i><span>${c.age.toFixed(1)}s / 寿命 ${(p.lifespan * 0.75).toFixed(0)}~${(p.lifespan * 1.25).toFixed(0)}s</span></div>
 <div class="row"><i>能量</i><span>${c.energy.toFixed(0)}</span></div>
+<div class="row"><i>水温</i><span style="color:${tempAt(c.x, c.y) > 0.5 ? '#ffb07a' : '#8ad4ff'}">${(tempAt(c.x, c.y) * 100).toFixed(0)}%</span></div>
 <div class="row"><i>半径</i><span>${c.r.toFixed(2)} / ${p.maxR.toFixed(2)}</span></div>
 <div class="row"><i>速度</i><span>${p.speed.toFixed(2)}</span></div>
 <div class="row"><i>感官</i><span>${p.sense.toFixed(0)}</span></div>
@@ -3425,6 +3511,7 @@ function updateHUD() {
 <div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地占世界 ${(landN / NCELL * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
+<div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}%${climateOverlay ? ' · 温度图' : ''}</span></div>
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -3892,6 +3979,9 @@ function reset() {
   cam.x = CFG.world / 2; cam.y = CFG.world / 2;
   initField();
   initTerrain();
+  climateSeed = (Math.random() * 1e6) | 0;
+  climNext = CFG.climEvery;
+  recomputeClimate();
   sig.fill(0);
   mem.fill(0);
   // 生命中心周围先给一团营养
@@ -3966,6 +4056,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
   else if (e.key === 'p' || e.key === 'P') releasePhoto();
+  else if (e.key === 'q' || e.key === 'Q') { climateOverlay = !climateOverlay; updateHUD(); }
   else if (e.key === 't' || e.key === 'T') toggleTree();
   else if (e.key === 'h' || e.key === 'H') toggleChronicle();
   else if ((e.key === 'm' || e.key === 'M') && lineageOpen) cycleTreeMode();
@@ -4103,6 +4194,8 @@ window.__LIFE__ = {
       landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
       tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
+      temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
+              occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
       resting: cells.filter(c => c.out[3] > 0.5).length,
@@ -4178,6 +4271,14 @@ window.__LIFE__ = {
     return { cold: +cold.toFixed(3), coldUntil: +coldUntil.toFixed(1), coldLeft: +Math.max(0, coldUntil - simTime).toFixed(1),
              meteorCount, coldCount, shocks: shocks.length, meteorDeaths: deathBy.meteor };
   },
+  temperature() {
+    let occ = 0;
+    for (const c of cells) occ += sampleArr(temp, c.x, c.y);
+    return { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
+             occ: +(pop ? occ / pop : 0).toFixed(3), overlay: climateOverlay, seed: climateSeed,
+             next: +Math.max(0, climNext - simTime).toFixed(1) };
+  },
+  toggleClimate(v) { climateOverlay = v == null ? !climateOverlay : !!v; updateHUD(); return climateOverlay; },
   loadWorld,
   persist: persistLocal,
   clearSave() { clearLocalSave(); },

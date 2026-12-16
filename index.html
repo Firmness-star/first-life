@@ -967,6 +967,7 @@ class Cell {
     this.biteFlash = 0;
     this.restAvg = 0;
     this.lieAvg = 0;
+    this.tAvg = this.p.tempOpt;   // 这一世泡惯的水温（慢慢逼近，死时才知道它想说什么）
     this.hurt = 0;
     this.near = null;
     this.eaten = 0;
@@ -1037,6 +1038,7 @@ class Cell {
     const p = this.p;
     this.age += dt;
     this.divideFlash = Math.max(0, this.divideFlash - dt * 3);
+    this.tAvg += (tempAt(this.x, this.y) - this.tAvg) * Math.min(1, dt * 0.05);
 
     this.sense();
     this.think();
@@ -1271,6 +1273,20 @@ class Cell {
     gen.b[13] = clamp(Math.round((this.doubt * 0.72 + this.p.doubt * 0.28) * 255), 0, 255);
     // 用过的策略回写：学来的，下一代一出生就带着一点
     gen.writeUse(this);
+    // 习得的适温：这一世泡惯的水温，会轻轻把孩子的适温往那边推一把（用进废退）
+    {
+      const copt = gen.b[19] / 255;
+      const pull = clamp((this.tAvg - p.tempOpt) * 0.05, -0.03, 0.03);
+      if (Math.abs(pull) > 0.0004) {
+        gen.b[19] = clamp(Math.round(clamp(copt + pull, 0, 1) * 255), 0, 255);
+        tempLearnSum += Math.abs(pull);
+        tempLearnN++;
+        if (!sawTempLearn && Math.abs(pull) > 0.006) {
+          sawTempLearn = true;
+          log('水开始把温度写进染色体 · 生在哪片水，孩子就慢慢习惯哪片水');
+        }
+      }
+    }
     if (!sawLamarck && (this.restAvg > 0.5 || this.lieAvg > 0.4 || this.eaten > 1)) {
       sawLamarck = true;
       log('学会的事开始写进染色体 · 用过的本事，孩子一出生就会一点');
@@ -1445,6 +1461,7 @@ function almanacHTML() {
     ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
     ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
     ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
+    ['习得适温（均偏移 / 次）', (st.tempLearn.mean * 100).toFixed(1) + '% / ' + st.tempLearn.n],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
     ['物种', st.species],
     ['怀疑 / 恐惧', (st.doubt * 100).toFixed(0) + '% / ' + (st.fear * 100).toFixed(0) + '%'],
@@ -1559,8 +1576,10 @@ function serializeWorld() {
     deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor },
     cold, coldUntil,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
-             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo },
+             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo,
+             sawTempLearn },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
+    tlSum: tempLearnSum, tlN: tempLearnN,
     nextTectonic, tecUp, tecDown,
     climateSeed, climNext,
     field: b64f32(field), sig: b64f32(sig), bioField: b64f32(bioField), soil: b64f32(soil), mem: b64f32(mem),
@@ -1570,7 +1589,7 @@ function serializeWorld() {
       g: b64u8(c.gen.b), x: c.x, y: c.y, vx: c.vx, vy: c.vy, r: c.r, e: c.energy, a: c.age, gen: c.generation,
       id: c.id, pid: c.parentId, hue: c.hue, seed: c.seed,
       fear: b64f32(c.fear), fb: b64f32(c.fearBase), doubt: c.doubt, bm: c.brokeMask,
-      ra: c.restAvg, la: c.lieAvg, eat: c.eaten, hurt: c.hurt, drift: c.drift,
+      ra: c.restAvg, la: c.lieAvg, eat: c.eaten, hurt: c.hurt, drift: c.drift, ta: c.tAvg,
     })),
     lineage: Array.from(lineage.values()).map(n => ({
       id: n.id, parentId: n.parentId, children: n.children.slice(), gen: n.gen, drift: n.drift,
@@ -1598,6 +1617,7 @@ function loadWorld(d) {
   sawBare = !!f.sawBare; sawSea = !!f.sawSea; sawEndo = !!f.sawEndo; sawRest = !!f.sawRest;
   sawLamarck = !!f.sawLamarck; sawSpecies = !!f.sawSpecies; sawHighStand = !!f.sawHighStand;
   sawEcotype = !!f.sawEcotype; sawThermo = !!f.sawThermo;
+  sawTempLearn = !!f.sawTempLearn; tempLearnSum = d.tlSum || 0; tempLearnN = d.tlN || 0;
   legendMatch = d.legendMatch; legendsBroken = d.legendsBroken;
   speciesEstablished = d.speciesEstablished; speciesLogT = d.speciesLogT;
   glacialCycles = d.glacialCycles;
@@ -1632,6 +1652,7 @@ function loadWorld(d) {
     c.fear.set(unb64f32(cd.fear)); c.fearBase.set(unb64f32(cd.fb));
     c.doubt = cd.doubt; c.brokeMask = cd.bm; c.restAvg = cd.ra; c.lieAvg = cd.la; c.eaten = cd.eat;
     c.hurt = cd.hurt; c.drift = cd.drift;
+    c.tAvg = cd.ta != null ? cd.ta : c.p.tempOpt;
     cells.push(c);
   }
   uid = d.uid;
@@ -3304,6 +3325,7 @@ function renderInspector() {
 <div class="row"><i>能量</i><span>${c.energy.toFixed(0)}</span></div>
 <div class="row"><i>水温</i><span style="color:${tempAt(c.x, c.y) > 0.5 ? '#ffb07a' : '#8ad4ff'}">${(tempAt(c.x, c.y) * 100).toFixed(0)}%</span></div>
 <div class="row"><i>适温</i><span style="color:#ffcf8a">${(p.tempOpt * 100).toFixed(0)}% <span style="opacity:.5">· 失配 ${(Math.abs(tempAt(c.x, c.y) - p.tempOpt) * 100).toFixed(0)}%</span></span></div>
+<div class="row"><i>今世水温</i><span>${((c.tAvg != null && isFinite(c.tAvg) ? c.tAvg : p.tempOpt) * 100).toFixed(0)}% <span style="opacity:.5">· 习得偏移 ${(((c.tAvg != null && isFinite(c.tAvg) ? c.tAvg : p.tempOpt) - p.tempOpt) * 100).toFixed(0)}%</span></span></div>
 <div class="row"><i>半径</i><span>${c.r.toFixed(2)} / ${p.maxR.toFixed(2)}</span></div>
 <div class="row"><i>速度</i><span>${p.speed.toFixed(2)}</span></div>
 <div class="row"><i>感官</i><span>${p.sense.toFixed(0)}</span></div>
@@ -3416,6 +3438,7 @@ let sawSpecies = false;
 let speciesLogT = -99;
 const TEMP_DIM = 1.2;   // 适温在表型空间里的尺度
 let sawEcotype = false, sawThermo = false;
+let sawTempLearn = false, tempLearnSum = 0, tempLearnN = 0;
 
 function markerOf(c) {
   // 五个维度：怎么吃、在哪活、是否抱团、体内住着谁、喜欢什么水温（归一化到同一个尺度）
@@ -3602,7 +3625,7 @@ function updateHUD() {
     sawThermo = true;
     log('有生命开始朝自己的水温游 · 趋温 ' + (thAlign * 100).toFixed(0) + '%');
   }
-  const ecoTxt = `<div><span class="k">适温</span><b style="color:#ffcf8a">${(pop ? tOptSum / pop * 100 : 0).toFixed(0)}%</b> <span style="opacity:.4">失配 ${(pop ? tMisSum / pop * 100 : 0).toFixed(0)}% · 拟合 ${(pop ? tFitSum / pop * 100 : 100).toFixed(0)}% · 趋温 ${thAlign >= 0 ? '+' : ''}${(thAlign * 100).toFixed(0)}% · 寒/温/热 ${ecoCold}/${ecoMid}/${ecoWarm}</span></div>`;
+  const ecoTxt = `<div><span class="k">适温</span><b style="color:#ffcf8a">${(pop ? tOptSum / pop * 100 : 0).toFixed(0)}%</b> <span style="opacity:.4">失配 ${(pop ? tMisSum / pop * 100 : 0).toFixed(0)}% · 拟合 ${(pop ? tFitSum / pop * 100 : 100).toFixed(0)}% · 趋温 ${thAlign >= 0 ? '+' : ''}${(thAlign * 100).toFixed(0)}% · 寒/温/热 ${ecoCold}/${ecoMid}/${ecoWarm} · 学温 ${(tempLearnN ? tempLearnSum / tempLearnN * 100 : 0).toFixed(1)}%</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -4133,6 +4156,7 @@ function reset() {
   nextTectonic = CFG.tecFirst; tecUp = 0; tecDown = 0;
   species.length = 0; speciesTimer = 0; speciesEstablished = 0; sawSpecies = false;
   sawEcotype = false; sawThermo = false;
+  sawTempLearn = false; tempLearnSum = 0; tempLearnN = 0;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -4375,6 +4399,9 @@ window.__LIFE__ = {
       resting: cells.filter(c => c.out[3] > 0.5).length,
       thermo: +thermoAlign().toFixed(3),
       sawThermo,
+      tempLearn: { n: tempLearnN, mean: +(tempLearnN ? tempLearnSum / tempLearnN : 0).toFixed(4) },
+      sawTempLearn,
+      tAvg: +(pop ? cells.reduce((s, c) => s + (c.tAvg != null && isFinite(c.tAvg) ? c.tAvg : c.p.tempOpt), 0) / pop : 0).toFixed(3),
       lamarck: sawLamarck,
       species: species.filter(s => s.est === 1).length,
       speciesTop: +((species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)[0]?.n || 0) / Math.max(1, pop)).toFixed(3),

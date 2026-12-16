@@ -3496,8 +3496,8 @@ function updateHUD() {
   let tOptSum = 0, tMisSum = 0, tFitSum = 0, ecoCold = 0, ecoMid = 0, ecoWarm = 0;
   for (const c of cells) {
     tOptSum += c.p.tempOpt;
-    tMisSum += c.tdev == null ? Math.abs(c.tloc - c.p.tempOpt) : c.tdev;
-    tFitSum += c.tfit == null ? 1 : c.tfit;
+    tMisSum += (c.tdev == null || !isFinite(c.tdev)) ? (c.tloc == null ? 0 : Math.abs(c.tloc - c.p.tempOpt)) : c.tdev;
+    tFitSum += (c.tfit == null || !isFinite(c.tfit)) ? 1 : c.tfit;
     if (c.p.tempOpt < 0.38) ecoCold++;
     else if (c.p.tempOpt > 0.62) ecoWarm++;
     else ecoMid++;
@@ -4266,8 +4266,8 @@ window.__LIFE__ = {
       tempOpt: +(pop ? cells.reduce((s, c) => s + c.p.tempOpt, 0) / pop : 0).toFixed(3),
       tempOptMin: +(pop ? cells.reduce((m, c) => Math.min(m, c.p.tempOpt), 1) : 0).toFixed(3),
       tempOptMax: +(pop ? cells.reduce((m, c) => Math.max(m, c.p.tempOpt), 0) : 0).toFixed(3),
-      tempMis: +(pop ? cells.reduce((s, c) => s + (c.tdev == null ? Math.abs(c.tloc - c.p.tempOpt) : c.tdev), 0) / pop : 0).toFixed(3),
-      tempFit: +(pop ? cells.reduce((s, c) => s + (c.tfit == null ? 1 : c.tfit), 0) / pop : 1).toFixed(3),
+      tempMis: +(pop ? cells.reduce((s, c) => s + ((c.tdev == null || !isFinite(c.tdev)) ? (c.tloc == null ? 0 : Math.abs(c.tloc - c.p.tempOpt)) : c.tdev), 0) / pop : 0).toFixed(3),
+      tempFit: +(pop ? cells.reduce((s, c) => s + ((c.tfit == null || !isFinite(c.tfit)) ? 1 : c.tfit), 0) / pop : 1).toFixed(3),
       ecotypes: {
         cold: cells.filter(c => c.p.tempOpt < 0.38).length,
         mid: cells.filter(c => c.p.tempOpt >= 0.38 && c.p.tempOpt <= 0.62).length,

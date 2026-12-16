@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -1136,6 +1136,11 @@ const hist = { t: 0, pop: [], gen: [] };
 const deathBy = { starve: 0, age: 0, prey: 0, meteor: 0 };
 let cold = 0, coldUntil = 0, meteorCount = 0, coldCount = 0;
 const shocks = [];
+const brushDots = [];
+let painting = false, paintMode = null;
+let lastPaintX = 0, lastPaintY = 0;
+let strokeSteps = 0, strokeMeteors = 0, strokeKills = 0, strokeHurt = 0;
+let brushMeteorT = -1e9;
 
 function log(msg) {
   events.unshift({ msg, t: simTime });
@@ -1356,7 +1361,7 @@ function loadWorld(d) {
   simTime = d.t; births = d.births; deaths = d.deaths; maxGeneration = d.maxGeneration;
   deathBy.starve = d.deathBy.starve; deathBy.age = d.deathBy.age; deathBy.prey = d.deathBy.prey;
   deathBy.meteor = d.deathBy.meteor || 0;
-  cold = d.cold || 0; coldUntil = d.coldUntil || 0; shocks.length = 0;
+  cold = d.cold || 0; coldUntil = d.coldUntil || 0; shocks.length = 0; brushDots.length = 0;
   const f = d.flags || {};
   sawPredator = !!f.sawPredator; sawGround = !!f.sawGround; sawCulture = !!f.sawCulture; sawStale = !!f.sawStale;
   sawDoubt = !!f.sawDoubt; sawLie = !!f.sawLie; sawLander = !!f.sawLander; sawMulti = !!f.sawMulti;
@@ -2352,6 +2357,10 @@ function step(dt) {
     shocks[i].t += dt;
     if (shocks[i].t > 2.6) shocks.splice(i, 1);
   }
+  for (let i = brushDots.length - 1; i >= 0; i--) {
+    brushDots[i].t += dt;
+    if (brushDots[i].t > 0.9) brushDots.splice(i, 1);
+  }
 
   if (!watchCell || !watchCell.alive) watchCell = cells.reduce((a, b) => (!a || b.age > a.age) ? b : a, null);
 
@@ -2836,6 +2845,16 @@ function draw(t) {
     ctx.strokeStyle = `rgba(255,244,214,${((1 - k) * 0.5).toFixed(3)})`;
     ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.arc(px, py, rr * 0.66, 0, TAU); ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // 神之手 · 笔画余温
+  for (const bd2 of brushDots) {
+    const k = bd2.t / 0.9;
+    const px = cam.x + wrapD(bd2.x - cam.x), py = cam.y + wrapD(bd2.y - cam.y);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = `hsla(${bd2.hue}, 85%, 62%, ${((1 - k) * 0.16).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(px, py, bd2.r * (0.7 + 0.5 * k), 0, TAU); ctx.fill();
     ctx.globalCompositeOperation = 'source-over';
   }
 
@@ -3604,7 +3623,7 @@ function cycleTreeMode() {
 }
 
 /* ── 天灾 ── */
-function meteor(tx, ty) {
+function meteor(tx, ty, quiet = false) {
   let mx, my;
   if (typeof tx === 'number' && typeof ty === 'number') { mx = tx; my = ty; }
   else if (cells.length) {
@@ -3654,8 +3673,56 @@ function meteor(tx, ty) {
   }
   shocks.push({ x: mx, y: my, t: 0, r: R });
   meteorCount++;
-  log('天降陨石 · 砸死了 ' + killed + ' 只 · 伤 ' + hurt + ' 只 · 撒下一地营养');
+  if (!quiet) log('天降陨石 · 砸死了 ' + killed + ' 只 · 伤 ' + hurt + ' 只 · 撒下一地营养');
   return { x: +mx.toFixed(0), y: +my.toFixed(0), killed, hurt };
+}
+
+/* ── 神之手：按住拖动，直接在画布上落笔 ──
+   feed（默认拖动）：沿路撒营养
+   Shift+拖动：毒潮（抽走营养、灼伤附近的活体）
+   Ctrl+拖动：陨石雨（节流：每 0.35 秒才落一颗） */
+function applyBrush(wx, wy) {
+  if (!paintMode) return;
+  const W0 = CFG.world;
+  const x = ((wx % W0) + W0) % W0;
+  const y = ((wy % W0) + W0) % W0;
+  strokeSteps++;
+  if (paintMode === 'feed') {
+    addNutrient(x, y, 0.13, 3);
+    brushDots.push({ x, y, r: 42, hue: 160, t: 0 });
+  } else if (paintMode === 'poison') {
+    const gw = Math.ceil(60 / GS);
+    const gx0 = Math.floor(x / GS), gy0 = Math.floor(y / GS);
+    for (let j = -gw; j <= gw; j++) {
+      for (let i = -gw; i <= gw; i++) {
+        const ix = ((gx0 + i) % GW + GW) % GW, iy = ((gy0 + j) % GH + GH) % GH;
+        const cx = (ix + 0.5) * GS, cy = (iy + 0.5) * GS;
+        const d = Math.hypot(wrapD(cx - x), wrapD(cy - y));
+        if (d > 60) continue;
+        const idx = iy * GW + ix;
+        field[idx] = Math.max(0, field[idx] - 0.30 * (1 - d / 60));
+      }
+    }
+    for (const c of cells) {
+      if (!c.alive) continue;
+      const d = Math.hypot(wrapD(c.x - x), wrapD(c.y - y));
+      if (d < 60) {
+        c.energy -= 0.55 * (1 - d / 60);
+        c.hurt = 1;
+        strokeHurt++;
+        if (c.energy <= 0) c.die('starve');
+      }
+    }
+    brushDots.push({ x, y, r: 60, hue: 285, t: 0 });
+  } else {
+    const nowT = performance.now() / 1000;
+    if (nowT - brushMeteorT < 0.35) return;
+    brushMeteorT = nowT;
+    const r = meteor(x, y, true);
+    strokeMeteors++;
+    strokeKills += r.killed;
+  }
+  if (brushDots.length > 400) brushDots.shift();
 }
 
 function coldSnap(secs = 60) {
@@ -3672,6 +3739,7 @@ function reset() {
   deathBy.starve = 0; deathBy.age = 0;
   deathBy.prey = 0; deathBy.meteor = 0; sawPredator = false;
   cold = 0; coldUntil = 0; shocks.length = 0;
+  brushDots.length = 0; painting = false; paintMode = null;
   sawGround = false;
   sawLander = false;
   sawMulti = false;
@@ -3773,18 +3841,58 @@ window.addEventListener('keydown', e => {
 });
 canvas.addEventListener('dblclick', () => { follow = !follow; });
 
-// 点击投放营养：你也能亲手喂它们一口
-canvas.addEventListener('pointerdown', e => {
+// 点击生命 → 读染色体；点到空地 → 喂一口；按住拖动 → 神之手
+function screenToWorld(e) {
   const scale = lastScale;
   const wx = cam.x + (e.clientX - W / 2) / scale;
   const wy = cam.y + (e.clientY - H / 2) / scale;
   const x = ((wx % CFG.world) + CFG.world) % CFG.world;
   const y = ((wy % CFG.world) + CFG.world) % CFG.world;
-  // 点到生命：拉开它的染色体；点到空地：喂一口
-  const hit = pickCell(wx, wy);
-  if (hit) openInspector(hit);
-  else addNutrient(x, y, 0.85, 4.5);
+  return { wx, wy, x, y };
+}
+function beginStroke(mode, p) {
+  painting = true; paintMode = mode;
+  lastPaintX = p.wx; lastPaintY = p.wy;
+  strokeSteps = 0; strokeMeteors = 0; strokeKills = 0; strokeHurt = 0;
+  brushMeteorT = -1e9;
+  applyBrush(p.wx, p.wy);
+}
+function endStroke() {
+  if (!painting) return;
+  const mode = paintMode;
+  painting = false; paintMode = null;
+  if (!mode) return;
+  if (mode === 'feed') {
+    if (strokeSteps <= 2) addNutrient(lastPaintX, lastPaintY, 0.7, 4.5);   // 一次轻点，还是原来那一口
+    else log('神之手 · 你在海里画了一道营养带 · ' + strokeSteps + ' 笔');
+  } else if (mode === 'poison') {
+    log('神之手 · 你在海里画了一道毒潮 · 灼伤 ' + strokeHurt + ' 次');
+  } else {
+    log('神之手 · 陨石雨 · 落下 ' + strokeMeteors + ' 颗 · 砸死 ' + strokeKills + ' 只');
+  }
+}
+canvas.addEventListener('pointerdown', e => {
+  const p = screenToWorld(e);
+  const mode = e.shiftKey ? 'poison' : ((e.ctrlKey || e.metaKey) ? 'meteor' : 'feed');
+  if (mode === 'feed') {
+    const hit = pickCell(p.wx, p.wy);
+    if (hit) { openInspector(hit); return; }   // 点到生命：读它的染色体
+  }
+  beginStroke(mode, p);
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 });
+canvas.addEventListener('pointermove', e => {
+  if (!painting) return;
+  const p = screenToWorld(e);
+  const dx = wrapD(p.wx - lastPaintX), dy = wrapD(p.wy - lastPaintY);
+  const dist = Math.hypot(dx, dy);
+  const n = Math.max(1, Math.min(24, Math.ceil(dist / 14)));
+  for (let i = 1; i <= n; i++) applyBrush(lastPaintX + dx * i / n, lastPaintY + dy * i / n);
+  lastPaintX = p.wx; lastPaintY = p.wy;
+});
+canvas.addEventListener('pointerup', endStroke);
+canvas.addEventListener('pointercancel', endStroke);
+canvas.addEventListener('pointerleave', e => { if (painting && e.buttons === 0) endStroke(); });
 
 document.getElementById('chronDl').addEventListener('click', exportChronicle);
 document.getElementById('saveFile').addEventListener('change', handleSaveFile);
@@ -3910,6 +4018,17 @@ window.__LIFE__ = {
   toggleRiver,
   meteor,
   coldSnap,
+  paintStroke(mode, pts) {
+    if (!Array.isArray(pts) || !pts.length) return null;
+    const pm = (mode === 'poison' || mode === 'meteor') ? mode : 'feed';
+    painting = true; paintMode = pm;
+    strokeSteps = 0; strokeMeteors = 0; strokeKills = 0; strokeHurt = 0;
+    brushMeteorT = -1e9;
+    for (const pt of pts) applyBrush(pt[0], pt[1]);
+    const res = { mode: pm, steps: strokeSteps, meteors: strokeMeteors, killed: strokeKills, hurt: strokeHurt, dots: brushDots.length };
+    painting = false; paintMode = null;
+    return res;
+  },
   disaster() {
     return { cold: +cold.toFixed(3), coldUntil: +coldUntil.toFixed(1), coldLeft: +Math.max(0, coldUntil - simTime).toFixed(1),
              meteorCount, coldCount, shocks: shocks.length, meteorDeaths: deathBy.meteor };

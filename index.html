@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -332,6 +332,8 @@ const soil = new Float32Array(NCELL);
 /* 第四、第五张：光照图与陆地掩膜（静态，用来分出浅滩 / 深渊 / 岸） */
 const lightMap = new Float32Array(NCELL);
 const landMap = new Float32Array(NCELL);
+/* 地形（terra）：神之手画过的地方。0 = 自然（由环岛半径决定）· 1 = 抬成陆 · 2 = 沉成海 */
+const terra = new Uint8Array(NCELL);
 /* 第四张场：骸骨层（谁在这里死过——比警报素慢得多，是海自己的记忆） */
 const mem = new Float32Array(NCELL);
 const memTmp = new Float32Array(NCELL);
@@ -375,15 +377,22 @@ let landR = CFG.islandR;
 let seaLevel = 0;
 let glacialCycles = 0;
 let sawHighStand = false;
+function landNow(i, px, py, lr) {
+  const t = terra[i];
+  if (t === 1) return true;
+  if (t === 2) return false;
+  return worldDist(px, py) < lr;
+}
 function initTerrain() {
   landR = CFG.islandR;
+  terra.fill(0);
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
       const d = worldDist(px, py);
       const i = gy * GW + gx;
       lightMap[i] = clamp(1 - (d - CFG.shallowR) / (CFG.deepR - CFG.shallowR), 0.06, 1);
-      landMap[i] = d < landR ? 1 : 0;
+      landMap[i] = landNow(i, px, py, landR) ? 1 : 0;
       soil[i] = landMap[i];
     }
   }
@@ -396,7 +405,7 @@ function rebuildCoast() {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
       const i = gy * GW + gx;
       const wasLand = landMap[i] > 0.5;
-      const isLand = worldDist(px, py) < landR;
+      const isLand = landNow(i, px, py, landR);
       landMap[i] = isLand ? 1 : 0;
       if (wasLand && !isLand) soil[i] = 0;      // 这一格连同它的地力一起沉了
       if (!wasLand && isLand) { soil[i] = 0.10; field[i] = Math.min(field[i], 0.06); }   // 新露出来的地只是光石头
@@ -863,6 +872,7 @@ class Cell {
     const ease = 1 - Math.pow(0.02, dt);
     this.vx = lerp(this.vx, tvx, ease);
     this.vy = lerp(this.vy, tvy, ease);
+    const ox = this.x, oy = this.y;
     this.x += this.vx * dt;
     this.y += this.vy * dt;
     // 洋流：大尺度环流，把生命慢慢带走
@@ -873,18 +883,21 @@ class Cell {
     if (this.y < 0) this.y += CFG.world; else if (this.y >= CFG.world) this.y -= CFG.world;
 
     // 岸：没有演化出「登陆」的身体，撞上去只能被弹回来
-    const dLand = worldDist(this.x, this.y);
-    if (dLand < landR) {
+    if (onLand(this.x, this.y)) {
       if (p.land < 0.5) {
-        let dx = this.x - ISLAND_C, dy = this.y - ISLAND_C;
-        const W = CFG.world;
-        dx -= Math.round(dx / W) * W; dy -= Math.round(dy / W) * W;
-        const n = Math.hypot(dx, dy) || 1;
-        const ux = dx / n, uy = dy / n;
-        this.x = ISLAND_C + ux * (landR + 1.5);
-        this.y = ISLAND_C + uy * (landR + 1.5);
-        const vn = this.vx * ux + this.vy * uy;
-        if (vn < 0) { this.vx -= 1.8 * vn * ux; this.vy -= 1.8 * vn * uy; }
+        if (!onLand(ox, oy)) {
+          this.x = ox; this.y = oy;     // 刚从水里撞上岸：退回原位
+        } else {
+          // 被新画出来的陆地埋在里面：沿陆地掩膜的负梯度往外挪，别卡死在岸里
+          const e = GS * 0.6;
+          let gx2 = sampleArr(landMap, this.x + e, this.y) - sampleArr(landMap, this.x - e, this.y);
+          let gy2 = sampleArr(landMap, this.x, this.y + e) - sampleArr(landMap, this.x, this.y - e);
+          let n = Math.hypot(gx2, gy2);
+          if (n < 1e-4) { const a = Math.random() * TAU; gx2 = Math.cos(a); gy2 = Math.sin(a); n = 1; }
+          this.x = ox - (gx2 / n) * GS * 0.8;
+          this.y = oy - (gy2 / n) * GS * 0.8;
+        }
+        this.vx *= -0.5; this.vy *= -0.5;
       } else {
         // 上岸：干燥会一直夺走水分
         this.energy -= (1 - p.land) * CFG.landDrain * dt;
@@ -1140,6 +1153,7 @@ const brushDots = [];
 let painting = false, paintMode = null;
 let lastPaintX = 0, lastPaintY = 0;
 let strokeSteps = 0, strokeMeteors = 0, strokeKills = 0, strokeHurt = 0;
+let strokeLand = 0, strokeSea = 0;
 let brushMeteorT = -1e9;
 
 function log(msg) {
@@ -1336,6 +1350,7 @@ function serializeWorld() {
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
     field: b64f32(field), sig: b64f32(sig), bioField: b64f32(bioField), soil: b64f32(soil), mem: b64f32(mem),
+    terra: b64u8(terra),
     ancestorBrain: ancestorBrain ? { W1: b64f32(ancestorBrain.W1), W2: b64f32(ancestorBrain.W2) } : null,
     cells: cells.map(c => ({
       g: b64u8(c.gen.b), x: c.x, y: c.y, vx: c.vx, vy: c.vy, r: c.r, e: c.energy, a: c.age, gen: c.generation,
@@ -1372,6 +1387,7 @@ function loadWorld(d) {
   glacialCycles = d.glacialCycles;
   field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
   soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
+  if (d.terra) terra.set(unb64(d.terra)); else terra.fill(0);
   ancestorBrain = d.ancestorBrain ? { W1: unb64f32(d.ancestorBrain.W1), W2: unb64f32(d.ancestorBrain.W2) } : null;
   // 海平面由 simTime 决定：重算岸线，但不重置存下来的地力
   if (simTime > CFG.seaStart) {
@@ -1382,7 +1398,8 @@ function loadWorld(d) {
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
-      landMap[gy * GW + gx] = worldDist(px, py) < landR ? 1 : 0;
+      const i = gy * GW + gx;
+      landMap[i] = landNow(i, px, py, landR) ? 1 : 0;
     }
   }
   for (const cd of d.cells) {
@@ -1680,7 +1697,7 @@ function releaseVial() {
   try { gen = genomeFromCode(vial.code); } catch (e) { log('基因瓶破了 · ' + e.message); return null; }
   const p = gen.pheno();
   let x = 0, y = 0, guard = 0;
-  do { x = rnd(0, CFG.world); y = rnd(0, CFG.world); guard++; } while (worldDist(x, y) < landR + 70 && guard < 80);
+  do { x = rnd(0, CFG.world); y = rnd(0, CFG.world); guard++; } while (onLand(x, y) && guard < 80);
   const c = new Cell(gen, x, y, p.birthR, 60, 0, null, null);
   c.divideFlash = 1;
   cells.push(c);
@@ -2552,18 +2569,30 @@ const lcv = document.createElement('canvas');
 lcv.width = GW; lcv.height = GH;
 const lctx = lcv.getContext('2d');
 const limg = lctx.createImageData(GW, GH);
+/* 把 108×108 的陆地掩膜放大再模糊一层：不然岸线是一格一格的楼梯 */
+const lsm = document.createElement('canvas');
+lsm.width = GW * 2; lsm.height = GH * 2;
+const lsx = lsm.getContext('2d');
 function paintLand() {
   const d = limg.data;
-  for (let i = 0; i < NCELL; i++) {
-    const o = i * 4;
-    if (landMap[i] < 0.5) { d[o + 3] = 0; continue; }
-    const bare = clamp((1 - soil[i]) * 1.25, 0, 1);
-    d[o]     = 112;
-    d[o + 1] = 103;
-    d[o + 2] = 90;
-    d[o + 3] = (bare * 178) | 0;
+  for (let gy = 0; gy < GH; gy++) {
+    for (let gx = 0; gx < GW; gx++) {
+      const i = gy * GW + gx, o = i * 4;
+      if (landMap[i] < 0.5) { d[o + 3] = 0; continue; }
+      const bare = clamp((1 - soil[i]) * 1.15, 0, 1);
+      // 陆地的边缘（四邻里有海）画成微微发亮的岸线
+      const up = (gy > 0 ? landMap[i - GW] : 1) < 0.5 || (gy < GH - 1 ? landMap[i + GW] : 1) < 0.5
+              || (gx > 0 ? landMap[i - 1] : 1) < 0.5 || (gx < GW - 1 ? landMap[i + 1] : 1) < 0.5;
+      let r = lerp(58, 134, bare), g = lerp(49, 122, bare), b = lerp(35, 104, bare);
+      if (up) { r = lerp(r, 150, 0.45); g = lerp(g, 196, 0.45); b = lerp(b, 172, 0.45); }
+      d[o] = r | 0; d[o + 1] = g | 0; d[o + 2] = b | 0; d[o + 3] = 255;
+    }
   }
   lctx.putImageData(limg, 0, 0);
+  lsx.clearRect(0, 0, lsm.width, lsm.height);
+  lsx.filter = 'blur(2.2px)';
+  lsx.drawImage(lcv, 0, 0, lsm.width, lsm.height);
+  lsx.filter = 'none';
 }
 
 const fcv2 = document.createElement('canvas');
@@ -2787,36 +2816,14 @@ function draw(t) {
   ctx.scale(scale, scale);
   ctx.translate(-cam.x, -cam.y);
 
-  // ── 中央陆地：一座从深渊里冒出来的岛 ──
+  // ── 陆地：从 landMap 直接画（能被神之手改写，不再是圆） ──
   {
-    const ix = cam.x + wrapD(ISLAND_C - cam.x);
-    const iy = cam.y + wrapD(ISLAND_C - cam.y);
-    if (Math.abs(ix - cam.x) < lastView + landR && Math.abs(iy - cam.y) < lastView + landR) {
-      const g = ctx.createRadialGradient(ix, iy, landR * 0.2, ix, iy, landR * 1.35);
-      g.addColorStop(0, 'rgba(46,40,30,1)');
-      g.addColorStop(0.62, 'rgba(30,26,20,1)');
-      g.addColorStop(0.86, 'rgba(44,52,44,0.42)');
-      g.addColorStop(1, 'rgba(18,36,38,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(ix, iy, landR * 1.35, 0, TAU); ctx.fill();
-      // 岸线
-      ctx.strokeStyle = 'rgba(190,225,200,0.30)';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath(); ctx.arc(ix, iy, landR, 0, TAU); ctx.stroke();
-      ctx.strokeStyle = 'rgba(120,190,170,0.14)';
-      ctx.lineWidth = 8;
-      ctx.beginPath(); ctx.arc(ix, iy, landR + 6, 0, TAU); ctx.stroke();
-      // 旱地：被吃穿的地方浮出灰白的碱壳
-      ctx.save();
-      ctx.beginPath(); ctx.arc(ix, iy, landR, 0, TAU); ctx.clip();
-      ctx.imageSmoothingEnabled = true;
-      const tcx = Math.round(cam.x / CFG.world), tcy = Math.round(cam.y / CFG.world);
-      for (let ky = -1; ky <= 1; ky++) {
-        for (let kx = -1; kx <= 1; kx++) {
-          ctx.drawImage(lcv, (tcx + kx) * CFG.world, (tcy + ky) * CFG.world, CFG.world, CFG.world);
-        }
+    ctx.imageSmoothingEnabled = true;
+    const tcx = Math.round(cam.x / CFG.world), tcy = Math.round(cam.y / CFG.world);
+    for (let ky = -1; ky <= 1; ky++) {
+      for (let kx = -1; kx <= 1; kx++) {
+        ctx.drawImage(lsm, (tcx + kx) * CFG.world, (tcy + ky) * CFG.world, CFG.world, CFG.world);
       }
-      ctx.restore();
     }
   }
 
@@ -3141,6 +3148,11 @@ function bareFrac() {
   for (let i = 0; i < NCELL; i++) { if (landMap[i] < 0.5) continue; n++; if (soil[i] < 0.3) b++; }
   return n ? b / n : 0;
 }
+function landFrac() {
+  let n = 0;
+  for (let i = 0; i < NCELL; i++) if (landMap[i] >= 0.5) n++;
+  return n / NCELL;
+}
 
 /* ── 物种：按「它是什么」在表型空间里聚类，不是按血统 ── */
 const species = [];
@@ -3330,7 +3342,7 @@ function updateHUD() {
 <div><span class="k">遗传的恐惧</span><b style="color:#c9a0ff">${(fAvg * 100).toFixed(0)}%</b> <span style="opacity:.4">最怕${DIRNAME[fDir]} ${(fMax * 100).toFixed(0)}%</span></div>
 <div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
-<div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地 ${(landR / CFG.islandR * landR / CFG.islandR * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
+<div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地占世界 ${(landN / NCELL * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
@@ -3687,7 +3699,46 @@ function applyBrush(wx, wy) {
   const x = ((wx % W0) + W0) % W0;
   const y = ((wy % W0) + W0) % W0;
   strokeSteps++;
-  if (paintMode === 'feed') {
+  if (paintMode === 'raise') {
+    const gw = Math.ceil(60 / GS);
+    const gx0 = Math.floor(x / GS), gy0 = Math.floor(y / GS);
+    for (let j = -gw; j <= gw; j++) {
+      for (let i = -gw; i <= gw; i++) {
+        const ix = ((gx0 + i) % GW + GW) % GW, iy = ((gy0 + j) % GH + GH) % GH;
+        const cx = (ix + 0.5) * GS, cy = (iy + 0.5) * GS;
+        const d = Math.hypot(wrapD(cx - x), wrapD(cy - y));
+        if (d > 60) continue;
+        const idx = iy * GW + ix;
+        if (landMap[idx] < 0.5) {
+          terra[idx] = 1; landMap[idx] = 1;
+          soil[idx] = Math.max(soil[idx], 0.14 * (1 - d / 60));
+          field[idx] = Math.min(field[idx], 0.06);
+          strokeLand++;
+        } else if (terra[idx] === 2) {
+          terra[idx] = 0;   // 自然陆地上沉过又被抬回来的，交还给自然
+        }
+      }
+    }
+    brushDots.push({ x, y, r: 60, hue: 38, t: 0 });
+  } else if (paintMode === 'sink') {
+    const gw = Math.ceil(60 / GS);
+    const gx0 = Math.floor(x / GS), gy0 = Math.floor(y / GS);
+    for (let j = -gw; j <= gw; j++) {
+      for (let i = -gw; i <= gw; i++) {
+        const ix = ((gx0 + i) % GW + GW) % GW, iy = ((gy0 + j) % GH + GH) % GH;
+        const cx = (ix + 0.5) * GS, cy = (iy + 0.5) * GS;
+        const d = Math.hypot(wrapD(cx - x), wrapD(cy - y));
+        if (d > 60) continue;
+        const idx = iy * GW + ix;
+        if (landMap[idx] > 0.5) {
+          terra[idx] = 2; landMap[idx] = 0; soil[idx] = 0;
+          field[idx] = Math.max(field[idx], 0.12);
+          strokeSea++;
+        }
+      }
+    }
+    brushDots.push({ x, y, r: 60, hue: 198, t: 0 });
+  } else if (paintMode === 'feed') {
     addNutrient(x, y, 0.13, 3);
     brushDots.push({ x, y, r: 42, hue: 160, t: 0 });
   } else if (paintMode === 'poison') {
@@ -3853,7 +3904,7 @@ function screenToWorld(e) {
 function beginStroke(mode, p) {
   painting = true; paintMode = mode;
   lastPaintX = p.wx; lastPaintY = p.wy;
-  strokeSteps = 0; strokeMeteors = 0; strokeKills = 0; strokeHurt = 0;
+  strokeSteps = 0; strokeMeteors = 0; strokeKills = 0; strokeHurt = 0; strokeLand = 0; strokeSea = 0;
   brushMeteorT = -1e9;
   applyBrush(p.wx, p.wy);
 }
@@ -3867,13 +3918,21 @@ function endStroke() {
     else log('神之手 · 你在海里画了一道营养带 · ' + strokeSteps + ' 笔');
   } else if (mode === 'poison') {
     log('神之手 · 你在海里画了一道毒潮 · 灼伤 ' + strokeHurt + ' 次');
+  } else if (mode === 'raise') {
+    log(strokeLand > 0 ? '神之手 · 你把海床抬成了陆地 · ' + strokeLand + ' 格' : '神之手 · 那里本来就是陆地');
+  } else if (mode === 'sink') {
+    log(strokeSea > 0 ? '神之手 · 你把陆地沉回了海里 · ' + strokeSea + ' 格' : '神之手 · 那里本来就是海');
   } else {
     log('神之手 · 陨石雨 · 落下 ' + strokeMeteors + ' 颗 · 砸死 ' + strokeKills + ' 只');
   }
 }
 canvas.addEventListener('pointerdown', e => {
   const p = screenToWorld(e);
-  const mode = e.shiftKey ? 'poison' : ((e.ctrlKey || e.metaKey) ? 'meteor' : 'feed');
+  let mode;
+  if (e.ctrlKey || e.metaKey) mode = 'meteor';
+  else if (e.altKey) mode = e.shiftKey ? 'sink' : 'raise';
+  else mode = e.shiftKey ? 'poison' : 'feed';
+  if (e.altKey) e.preventDefault();
   if (mode === 'feed') {
     const hit = pickCell(p.wx, p.wy);
     if (hit) { openInspector(hit); return; }   // 点到生命：读它的染色体
@@ -3955,6 +4014,7 @@ window.__LIFE__ = {
       legendsBroken,
       legendMatch,
       landers: cells.filter(c => onLand(c.x, c.y)).length,
+      landFrac: +landFrac().toFixed(4),
       soil: +soilMean().toFixed(3),
       bare: +bareFrac().toFixed(3),
       bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
@@ -4020,12 +4080,13 @@ window.__LIFE__ = {
   coldSnap,
   paintStroke(mode, pts) {
     if (!Array.isArray(pts) || !pts.length) return null;
-    const pm = (mode === 'poison' || mode === 'meteor') ? mode : 'feed';
+    const pm = (mode === 'poison' || mode === 'meteor' || mode === 'raise' || mode === 'sink') ? mode : 'feed';
     painting = true; paintMode = pm;
-    strokeSteps = 0; strokeMeteors = 0; strokeKills = 0; strokeHurt = 0;
+    strokeSteps = 0; strokeMeteors = 0; strokeKills = 0; strokeHurt = 0; strokeLand = 0; strokeSea = 0;
     brushMeteorT = -1e9;
     for (const pt of pts) applyBrush(pt[0], pt[1]);
-    const res = { mode: pm, steps: strokeSteps, meteors: strokeMeteors, killed: strokeKills, hurt: strokeHurt, dots: brushDots.length };
+    const res = { mode: pm, steps: strokeSteps, meteors: strokeMeteors, killed: strokeKills, hurt: strokeHurt,
+                  raised: strokeLand, sunk: strokeSea, dots: brushDots.length };
     painting = false; paintMode = null;
     return res;
   },

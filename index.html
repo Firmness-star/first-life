@@ -325,6 +325,8 @@ const CFG = {
   climEvery: 1.0,    // 温度场每多少秒重算一次
   seasonPeriod: 240, // 一年 240 秒：春 · 夏 · 秋 · 冬 各 60 秒
   seasonAmp: 0.14,   // 季节摆动幅度：整片海的水温一起升 / 降这么多
+  dayPeriod: 24,     // 一天 24 秒：正午 → 黄昏 → 午夜 → 黎明
+  nightFloor: 0.10,  // 午夜还剩多少光（月光）
   oceanCur: 1.20,    // 洋流速度（格 / 秒）
   climRelax: 0.030,  // 水温每秒向本底气候回归多少（深海的记忆）
   climMix: 0.012,    // 横向热混合 / 秒
@@ -361,6 +363,18 @@ let tempMean = 0.5, tempMin = 0, tempMax = 1, tempOcc = 0.5;
 let tempDev = 0;   // 与「静止本底气候」的平均偏离——洋流把海搅动了多远
 let climateOverlay = false;
 let lastClimateOff = 0;
+/* ── 昼夜：光照随 24 秒一轮的日升日落起伏 ── */
+let dayLight = 1;
+let lastNight = false;
+function dayInfo(t = simTime) {
+  const P = CFG.dayPeriod;
+  const phase = (((t / P) % 1) + 1) % 1;
+  const sun = 0.5 + 0.5 * Math.cos(phase * TAU);      // 1 = 正午，0 = 午夜
+  const light = CFG.nightFloor + (1 - CFG.nightFloor) * Math.pow(sun, 1.6);
+  const hour = (phase * 24 + 12) % 24;                // phase 0 = 12:00 正午
+  const day = Math.floor((t + P * 0.5) / P) + 1;      // 一天从午夜起算
+  return { phase, sun, light, hour, day, night: light < 0.35 };
+}
 /* ── 四季：温度场整体随季节摆动 ── */
 const SEASON_NAMES = ['春', '夏', '秋', '冬'];
 let lastSeason = 0;
@@ -577,7 +591,7 @@ function rebuildCoast() {
   }
 }
 function lightAt(x, y) {
-  return sampleArr(lightMap, x, y);
+  return sampleArr(lightMap, x, y) * dayLight;
 }
 
 /* 板块运动：时不时光有一片海床被抬成陆地，或者一片陆沉进海里。
@@ -1558,6 +1572,7 @@ function almanacHTML() {
     ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
     ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
     ['季节', '第 ' + st.season.year + ' 年 · ' + st.season.name + '（水温偏移 ' + (st.season.off >= 0 ? '+' : '') + (st.season.off * 100).toFixed(0) + '%）'],
+    ['昼夜', '第 ' + st.day.day + ' 日 ' + String(Math.floor(st.day.hour)).padStart(2, '0') + ':' + String(Math.floor((st.day.hour % 1) * 60)).padStart(2, '0') + ' · ' + (st.day.night ? '夜' : '昼') + '（光 ' + (st.day.light * 100).toFixed(0) + '%）'],
     ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
     ['习得适温（均偏移 / 次）', (st.tempLearn.mean * 100).toFixed(1) + '% / ' + st.tempLearn.n],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
@@ -1725,6 +1740,7 @@ function loadWorld(d) {
   climNext = d.climNext != null ? d.climNext : simTime + CFG.climEvery;
   recomputeClimate();
   lastSeason = seasonInfo().idx;
+  { const dI = dayInfo(); dayLight = dI.light; lastNight = dI.night; }
   field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
   soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
   if (d.terra) terra.set(unb64(d.terra)); else terra.fill(0);
@@ -2542,12 +2558,12 @@ function stepField(dt) {
     const f = field[i];
     // 浅滩有光，藻长得快；深渊只有从上面沉下来的东西；岸上堆的是腐殖
     // 岸上的再生要乘「地力」：吃秃了的地，长不出东西了
-    const grow = g * (0.35 + lightMap[i] * 1.15) * (1 + landMap[i] * CFG.landFood * soil[i]) * (0.55 + 0.90 * temp[i]);
+    const grow = g * (0.35 + lightMap[i] * 1.15 * dayLight) * (1 + landMap[i] * CFG.landFood * soil[i]) * (0.55 + 0.90 * temp[i]);
     field[i] = f + grow * (1 - f) * (0.30 + f * f);
     if (landMap[i] > 0.5 && soil[i] < 1) soil[i] += 0.005 * dt * (1 - soil[i]);
   }
 
-  if (Math.random() < CFG.bloom * dt * (1 - 0.85 * cold) * (0.45 + 1.10 * tempMean)) {
+  if (Math.random() < CFG.bloom * dt * (1 - 0.85 * cold) * (0.45 + 1.10 * tempMean) * (0.35 + 0.65 * dayLight)) {
     const cx = (Math.random() * GW) | 0, cy = (Math.random() * GH) | 0;
     const rad = 6 + Math.random() * 12, amt = rnd(0.40, 0.85);
     for (let j = -rad; j <= rad; j++) {
@@ -2686,6 +2702,14 @@ function step(dt) {
     if (si.idx !== lastSeason) {
       lastSeason = si.idx;
       log(si.idx === 0 ? '春天来了 · 水开始回暖' : si.idx === 1 ? '夏天来了 · 水暖得发烫' : si.idx === 2 ? '秋天来了 · 水在一天天变凉' : '冬天来了 · 水冷下去，熬不住的要死');
+    }
+  }
+  {
+    const di = dayInfo();
+    dayLight = di.light;
+    if (di.night !== lastNight) {
+      lastNight = di.night;
+      log(di.night ? '天黑了 · 光合停摆，万物要靠存粮过夜' : '天亮了 · 光从水面回来了');
     }
   }
   stepField(dt);
@@ -3323,6 +3347,15 @@ function draw(t) {
   ctx.restore();
   const p4 = performance.now();
 
+  // 昼夜：夜里蒙上一层暗（天越黑越深）
+  {
+    const nightA = (1 - dayLight) * 0.45;
+    if (nightA > 0.008) {
+      ctx.fillStyle = `rgba(2, 6, 16, ${nightA.toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
   // 寒潮：整片海蒙上一层淡蓝
   if (cold > 0.01) {
     ctx.save();
@@ -3765,6 +3798,10 @@ function updateHUD() {
     log('有生命开始朝自己的水温游 · 趋温 ' + (thAlign * 100).toFixed(0) + '%');
   }
   const ecoTxt = `<div><span class="k">适温</span><b style="color:#ffcf8a">${(pop ? tOptSum / pop * 100 : 0).toFixed(0)}%</b> <span style="opacity:.4">失配 ${(pop ? tMisSum / pop * 100 : 0).toFixed(0)}% · 拟合 ${(pop ? tFitSum / pop * 100 : 100).toFixed(0)}% · 趋温 ${thAlign >= 0 ? '+' : ''}${(thAlign * 100).toFixed(0)}% · 寒/温/热 ${ecoCold}/${ecoMid}/${ecoWarm} · 学温 ${(tempLearnN ? tempLearnSum / tempLearnN * 100 : 0).toFixed(1)}%</span></div>`;
+  const di = dayInfo();
+  const hh = String(Math.floor(di.hour)).padStart(2, '0');
+  const mm = String(Math.floor((di.hour % 1) * 60)).padStart(2, '0');
+  const dayTxt = `<div><span class="k">时辰</span><b style="color:${di.night ? '#a8c8ff' : '#ffe08a'}">${di.night ? '夜' : '昼'}</b> <span style="opacity:.4">第 ${di.day} 日 ${hh}:${mm} · 光 ${(di.light * 100).toFixed(0)}%</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -3809,6 +3846,7 @@ function updateHUD() {
 <div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
 <div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}% · 第${si.year}年 <b style="color:${si.idx === 2 ? '#ffd28a' : si.idx === 3 ? '#a8d8ff' : si.idx === 1 ? '#ffb07a' : '#8ff0c8'}">${si.name}</b>${climateOverlay ? ' · 温度图（箭头 = 洋流）' : ''}</span></div>
 ${ecoTxt}
+${dayTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -4309,6 +4347,7 @@ function reset() {
   climNext = CFG.climEvery;
   recomputeClimate();
   lastSeason = seasonInfo().idx;
+  { const dI = dayInfo(); dayLight = dI.light; lastNight = dI.night; }
   sig.fill(0);
   mem.fill(0);
   // 生命中心周围先给一团营养
@@ -4525,7 +4564,8 @@ window.__LIFE__ = {
       temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
       season: (() => { const s = seasonInfo(); return { name: s.name, idx: s.idx, year: s.year, off: +s.off.toFixed(3) }; })(),
-      endo: cells.filter(c => c.p.endo > 0.25).length,
+      day: (() => { const d = dayInfo(); return { hour: +d.hour.toFixed(1), light: +d.light.toFixed(3), day: d.day, night: d.night }; })(),
+       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
       tempOpt: +(pop ? cells.reduce((s, c) => s + c.p.tempOpt, 0) / pop : 0).toFixed(3),
       tempOptMin: +(pop ? cells.reduce((m, c) => Math.min(m, c.p.tempOpt), 1) : 0).toFixed(3),

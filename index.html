@@ -316,6 +316,8 @@ const CFG = {
   seaStart: 150,     // 第几秒开始涨水
   cyclePeriod: 300,  // 一轮冰期多少秒（涨满 + 退尽）
   seaAmp: 0.72,      // 海平面最高能涨到多少（0~1）
+  tidePeriod: 20,    // 潮汐周期（秒）：一涨一落 20 秒
+  tideAmp: 0.145,    // 潮位振幅（海平面单位）：岸线来回 ±39px，约两格半
   tecFirst: 55,      // 第一次板块运动
   tecMin: 55,        // 两次板块运动之间最短
   tecMax: 110,       // 最长
@@ -549,6 +551,12 @@ function worldDist(x, y) {
 /* 现在这块陆地会沉：landR 是实时的岸线半径，海涨它就退 */
 let landR = CFG.islandR;
 let seaLevel = 0;
+let tide = 0;          // 潮位（相对冰期海面的偏移，seaLevel 单位）
+let seaEff = 0;        // 实际海面 = 冰期海平面 + 潮位
+let tideRising = true;
+let sawTideHigh = false, sawTideLow = false;
+const tideBand = new Uint8Array(NCELL);   // 潮间带：涨潮会被淹、退潮才露出的格子
+let tideBandN = 0;
 let glacialCycles = 0;
 let sawHighStand = false;
 let coastR = CFG.islandR;   // 上一次重建岸线时的 landR（海平面一小步一小步地退，要攒够了才重建）
@@ -564,6 +572,8 @@ function initTerrain() {
   landR = CFG.islandR;
   coastR = landR;
   terra.fill(0);
+  tideBand.fill(0);
+  tideBandN = 0;
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
@@ -578,17 +588,30 @@ function initTerrain() {
 
 /* 海平面上升：岸线往里退，退出去的地方变成海 */
 function rebuildCoast() {
+  // 永久岸线（只看冰期海平面，不看潮）：落在这条线以内的格子是「潮间带」，
+  // 潮水每天把它们淹两次又还回来——地力不会被潮水冲走，只有永久沉没才归零。
+  const permR = CFG.islandR * (1 - 0.9 * seaLevel);
+  let tbN = 0;
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
       const i = gy * GW + gx;
       const wasLand = landMap[i] > 0.5;
       const isLand = landNow(i, px, py, landR);
+      const permLand = landNow(i, px, py, permR);
       landMap[i] = isLand ? 1 : 0;
-      if (wasLand && !isLand) soil[i] = 0;      // 这一格连同它的地力一起沉了
-      if (!wasLand && isLand) { soil[i] = 0.10; field[i] = Math.min(field[i], 0.06); }   // 新露出来的地只是光石头
+      tideBand[i] = (isLand && !permLand) ? 1 : 0;
+      if (tideBand[i]) tbN++;
+      if (wasLand && !isLand) {
+        if (!permLand) soil[i] = 0;             // 这一格连同它的地力一起沉了
+      }
+      if (!wasLand && isLand) {
+        if (!permLand) { soil[i] = 0.10; field[i] = Math.min(field[i], 0.06); }   // 新露出来的永久陆地只是光石头
+        else if (soil[i] < 0.05) soil[i] = 0.08; // 退潮新露出的湿泥
+      }
     }
   }
+  tideBandN = tbN;
 }
 function lightAt(x, y) {
   return sampleArr(lightMap, x, y) * dayLight;
@@ -1569,6 +1592,7 @@ function almanacHTML() {
     ['捕食者', st.carn + '（咬合 ' + st.avgBite + '）'],
     ['登陆者 / 地力 / 旱地', st.landers + ' / ' + (st.soil * 100).toFixed(0) + '% / ' + (st.bare * 100).toFixed(0) + '%'],
     ['海平面 / 冰期', (st.sea * 100).toFixed(0) + '% / 第 ' + st.cycles + ' 轮'],
+    ['潮汐', (st.tide.level >= 0 ? '+' : '') + (st.tide.level * 100).toFixed(0) + '%（' + (st.tide.rising ? '涨' : '落') + '）· 潮间带 ' + st.tide.band + ' 格 · 周期 ' + st.tide.period + 's'],
     ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
     ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
     ['季节', '第 ' + st.season.year + ' 年 · ' + st.season.name + '（水温偏移 ' + (st.season.off >= 0 ? '+' : '') + (st.season.off * 100).toFixed(0) + '%）'],
@@ -1690,7 +1714,7 @@ function serializeWorld() {
     cold, coldUntil,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo,
-             sawTempLearn },
+             sawTempLearn, sawTideHigh, sawTideLow },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
     tlSum: tempLearnSum, tlN: tempLearnN,
     nextTectonic, tecUp, tecDown,
@@ -1731,6 +1755,7 @@ function loadWorld(d) {
   sawLamarck = !!f.sawLamarck; sawSpecies = !!f.sawSpecies; sawHighStand = !!f.sawHighStand;
   sawEcotype = !!f.sawEcotype; sawThermo = !!f.sawThermo;
   sawTempLearn = !!f.sawTempLearn; tempLearnSum = d.tlSum || 0; tempLearnN = d.tlN || 0;
+  sawTideHigh = !!f.sawTideHigh; sawTideLow = !!f.sawTideLow;
   legendMatch = d.legendMatch; legendsBroken = d.legendsBroken;
   speciesEstablished = d.speciesEstablished; speciesLogT = d.speciesLogT;
   glacialCycles = d.glacialCycles;
@@ -1749,16 +1774,23 @@ function loadWorld(d) {
   if (simTime > CFG.seaStart) {
     const phase = ((simTime - CFG.seaStart) / CFG.cyclePeriod) * TAU;
     seaLevel = CFG.seaAmp * (1 - Math.cos(phase)) * 0.5;
-    landR = CFG.islandR * (1 - 0.9 * seaLevel);
-  } else { seaLevel = 0; landR = CFG.islandR; }
+  } else { seaLevel = 0; }
+  tide = Math.sin((simTime / CFG.tidePeriod) * TAU) * CFG.tideAmp;
+  seaEff = clamp(seaLevel + tide, -0.30, 1);
+  landR = CFG.islandR * (1 - 0.9 * seaEff);
   coastR = landR;
+  const permRLoad = CFG.islandR * (1 - 0.9 * seaLevel);
+  let tbNLoad = 0;
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
       const px = (gx + 0.5) * GS, py = (gy + 0.5) * GS;
       const i = gy * GW + gx;
       landMap[i] = landNow(i, px, py, landR) ? 1 : 0;
+      tideBand[i] = (landMap[i] > 0.5 && !landNow(i, px, py, permRLoad)) ? 1 : 0;
+      if (tideBand[i]) tbNLoad++;
     }
   }
+  tideBandN = tbNLoad;
   for (const cd of d.cells) {
     let gb = unb64(cd.g);
     if (oldGen) gb = migrateGenomeBytes(gb);
@@ -2672,7 +2704,6 @@ function step(dt) {
   }
   // 海平面：冰期旋回——不是一路淹，是涨了又退、退了又涨
   if (simTime > CFG.seaStart) {
-    const prev = landR;
     const phase = ((simTime - CFG.seaStart) / CFG.cyclePeriod) * TAU;
     seaLevel = CFG.seaAmp * (1 - Math.cos(phase)) * 0.5;      // 0 → 0.72 → 0 → 0.72
     const cyc = Math.floor((simTime - CFG.seaStart) / CFG.cyclePeriod);
@@ -2680,11 +2711,26 @@ function step(dt) {
       glacialCycles = cyc;
       log('冰期第 ' + (cyc + 1) + ' 轮开始 · 海退到了最低');
     }
-    landR = CFG.islandR * (1 - 0.9 * seaLevel);
-    if (Math.abs(landR - coastR) > 1.5) { rebuildCoast(); coastR = landR; }
     if (!sawHighStand && seaLevel > CFG.seaAmp * 0.93) {
       sawHighStand = true;
       log('海涨到了最高 · 岛只剩下中间一小块');
+    }
+  }
+  // 潮汐：每 tidePeriod 秒一涨一落，叠加在冰期海平面上——岸线一天被淹两次、退两次
+  {
+    const prevTide = tide;
+    tide = Math.sin((simTime / CFG.tidePeriod) * TAU) * CFG.tideAmp;
+    tideRising = tide > prevTide;
+    seaEff = clamp(seaLevel + tide, -0.30, 1);
+    landR = CFG.islandR * (1 - 0.9 * seaEff);
+    if (Math.abs(landR - coastR) > 1.5) { rebuildCoast(); coastR = landR; }
+    if (!sawTideHigh && tide > CFG.tideAmp * 0.85) {
+      sawTideHigh = true;
+      log('潮水漫上了岸 · 潮间带被淹没');
+    }
+    if (!sawTideLow && tide < -CFG.tideAmp * 0.85) {
+      sawTideLow = true;
+      log('潮水退下去了 · 露出湿泥和盐');
     }
   }
   // 板块运动：每过一阵子，一片海床被抬成陆地，或一片陆沉进海里
@@ -2977,6 +3023,7 @@ function paintLand() {
       const up = (gy > 0 ? landMap[i - GW] : 1) < 0.5 || (gy < GH - 1 ? landMap[i + GW] : 1) < 0.5
               || (gx > 0 ? landMap[i - 1] : 1) < 0.5 || (gx < GW - 1 ? landMap[i + 1] : 1) < 0.5;
       let r = lerp(58, 134, bare), g = lerp(49, 122, bare), b = lerp(35, 104, bare);
+      if (tideBand[i]) { r = lerp(r, 176, 0.34); g = lerp(g, 168, 0.34); b = lerp(b, 130, 0.34); }  // 潮间带：湿沙色
       if (up) { r = lerp(r, 150, 0.45); g = lerp(g, 196, 0.45); b = lerp(b, 172, 0.45); }
       d[o] = r | 0; d[o + 1] = g | 0; d[o + 2] = b | 0; d[o + 3] = 255;
     }
@@ -3842,6 +3889,7 @@ function updateHUD() {
 <div><span class="k">传说 vs 现状</span><b style="color:${legendMatch > 70 ? '#7fffdc' : '#ffb066'}">${legendMatch}%</b> <span style="opacity:.4">${legendMatch > 70 ? '还准' : '已经过时了'}</span></div>
 <div><span class="k">撒谎者</span><b style="color:#ff8fb0">${lies}</b> <span style="opacity:.4">诱饵浓度 ${(Math.min(1, -baitLow) * 100).toFixed(0)}%</span></div>
 <div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地占世界 ${(landN / NCELL * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
+<div><span class="k">潮汐</span><b style="color:#9fe8ff">${tide >= 0 ? '涨' : '落'} ${(Math.abs(tide) * 100).toFixed(0)}%${tideRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">潮位 ${tide >= 0 ? '+' : ''}${(tide * 100).toFixed(0)}% · 潮间带 ${tideBandN} 格 · 每 ${CFG.tidePeriod}s 一潮</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
 <div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}% · 第${si.year}年 <b style="color:${si.idx === 2 ? '#ffd28a' : si.idx === 3 ? '#a8d8ff' : si.idx === 1 ? '#ffb07a' : '#8ff0c8'}">${si.name}</b>${climateOverlay ? ' · 温度图（箭头 = 洋流）' : ''}</span></div>
@@ -4328,6 +4376,8 @@ function reset() {
   sawSea = false;
   sawEndo = false; sawRest = false; sawLamarck = false;
   seaLevel = 0;
+  tide = 0; seaEff = 0; tideRising = true;
+  sawTideHigh = false; sawTideLow = false;
   glacialCycles = 0;
   sawHighStand = false;
   nextTectonic = CFG.tecFirst; tecUp = 0; tecDown = 0;
@@ -4560,6 +4610,7 @@ window.__LIFE__ = {
       bonded: cells.filter(c => c.p.stick > 0.55 && c.bonded > 0).length,
       landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
+      tide: { level: +tide.toFixed(3), rising: tideRising, band: tideBandN, period: CFG.tidePeriod, amp: CFG.tideAmp },
       tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
       temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },

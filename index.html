@@ -323,6 +323,8 @@ const CFG = {
   tecRMax: 130,
   climDrift: 0.010,  // 温度图每秒漂移多少格
   climEvery: 1.0,    // 温度场每多少秒重算一次
+  seasonPeriod: 240, // 一年 240 秒：春 · 夏 · 秋 · 冬 各 60 秒
+  seasonAmp: 0.14,   // 季节摆动幅度：整片海的水温一起升 / 降这么多
 };
 
 const GW = CFG.grid, GH = CFG.grid, GS = CFG.world / GW;
@@ -351,6 +353,18 @@ let climateSeed = (Math.random() * 1e6) | 0;
 let climNext = 0;
 let tempMean = 0.5, tempMin = 0, tempMax = 1, tempOcc = 0.5;
 let climateOverlay = false;
+/* ── 四季：温度场整体随季节摆动 ── */
+const SEASON_NAMES = ['春', '夏', '秋', '冬'];
+let lastSeason = 0;
+function seasonInfo(t = simTime) {
+  const P = CFG.seasonPeriod;
+  const ph = (((t / P) + 0.75) % 1 + 1) % 1;   // t=0 落在「春」的开头（回暖中）
+  const off = CFG.seasonAmp * Math.cos(ph * TAU);   // 春→夏 暖，秋→冬 冷
+  // 每季居中在自己的极值上：夏=最热，冬=最冷，春=回暖，秋=变凉
+  const idx = ph < 0.125 ? 1 : (ph < 0.375 ? 2 : (ph < 0.625 ? 3 : (ph < 0.875 ? 0 : 1)));
+  const year = Math.floor((t + 0.125 * P) / P) + 1;   // 年从「立春」那天数起
+  return { idx, name: SEASON_NAMES[idx], off, year, phase: ph };
+}
 
 function tempAtGrid(gx, gy, t, s) {
   const ph = t * CFG.climDrift;
@@ -377,7 +391,7 @@ function recomputeClimate() {
   let sum = 0, mn = 1, mx = 0;
   for (let gy = 0; gy < GH; gy++) {
     for (let gx = 0; gx < GW; gx++) {
-      const v = tempAtGrid(gx, gy, simTime, climateSeed);
+      const v = clamp(tempAtGrid(gx, gy, simTime, climateSeed) + seasonInfo(simTime).off, 0, 1);
       temp[gy * GW + gx] = v;
       sum += v; if (v < mn) mn = v; if (v > mx) mx = v;
     }
@@ -1460,6 +1474,7 @@ function almanacHTML() {
     ['海平面 / 冰期', (st.sea * 100).toFixed(0) + '% / 第 ' + st.cycles + ' 轮'],
     ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
     ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
+    ['季节', '第 ' + st.season.year + ' 年 · ' + st.season.name + '（水温偏移 ' + (st.season.off >= 0 ? '+' : '') + (st.season.off * 100).toFixed(0) + '%）'],
     ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
     ['习得适温（均偏移 / 次）', (st.tempLearn.mean * 100).toFixed(1) + '% / ' + st.tempLearn.n],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
@@ -1626,6 +1641,7 @@ function loadWorld(d) {
   climateSeed = d.climateSeed != null ? d.climateSeed : (Math.random() * 1e6) | 0;
   climNext = d.climNext != null ? d.climNext : simTime + CFG.climEvery;
   recomputeClimate();
+  lastSeason = seasonInfo().idx;
   field.set(unb64f32(d.field)); sig.set(unb64f32(d.sig)); bioField.set(unb64f32(d.bioField));
   soil.set(unb64f32(d.soil)); mem.set(unb64f32(d.mem));
   if (d.terra) terra.set(unb64(d.terra)); else terra.fill(0);
@@ -2581,6 +2597,13 @@ function step(dt) {
   if (simTime >= climNext) {
     climNext = simTime + CFG.climEvery;
     recomputeClimate();
+  }
+  {
+    const si = seasonInfo();
+    if (si.idx !== lastSeason) {
+      lastSeason = si.idx;
+      log(si.idx === 0 ? '春天来了 · 水开始回暖' : si.idx === 1 ? '夏天来了 · 水暖得发烫' : si.idx === 2 ? '秋天来了 · 水在一天天变凉' : '冬天来了 · 水冷下去，熬不住的要死');
+    }
   }
   stepField(dt);
   stepSig(dt);
@@ -3621,6 +3644,7 @@ function updateHUD() {
     else ecoMid++;
   }
   const thAlign = thermoAlign();
+  const si = seasonInfo();
   if (!sawThermo && pop > 30 && thAlign > 0.25) {
     sawThermo = true;
     log('有生命开始朝自己的水温游 · 趋温 ' + (thAlign * 100).toFixed(0) + '%');
@@ -3668,7 +3692,7 @@ function updateHUD() {
 <div><span class="k">海平面</span><b style="color:#7fd4ff">+${(seaLevel * 100).toFixed(0)}%${seaRising ? ' ▲' : ' ▼'}</b> <span style="opacity:.4">岸线 ${(landR / CFG.islandR * 100).toFixed(0)}% · 陆地占世界 ${(landN / NCELL * 100).toFixed(0)}% · 冰期 ${glacialCycles}</span></div>
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
-<div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}%${climateOverlay ? ' · 温度图' : ''}</span></div>
+<div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}% · 第${si.year}年 <b style="color:${si.idx === 2 ? '#ffd28a' : si.idx === 3 ? '#a8d8ff' : si.idx === 1 ? '#ffb07a' : '#8ff0c8'}">${si.name}</b>${climateOverlay ? ' · 温度图' : ''}</span></div>
 ${ecoTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
@@ -4169,6 +4193,7 @@ function reset() {
   climateSeed = (Math.random() * 1e6) | 0;
   climNext = CFG.climEvery;
   recomputeClimate();
+  lastSeason = seasonInfo().idx;
   sig.fill(0);
   mem.fill(0);
   // 生命中心周围先给一团营养
@@ -4384,6 +4409,7 @@ window.__LIFE__ = {
       tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
       temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
+      season: (() => { const s = seasonInfo(); return { name: s.name, idx: s.idx, year: s.year, off: +s.off.toFixed(3) }; })(),
       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
       tempOpt: +(pop ? cells.reduce((s, c) => s + c.p.tempOpt, 0) / pop : 0).toFixed(3),
@@ -4498,7 +4524,7 @@ window.__LIFE__ = {
     for (const c of cells) occ += sampleArr(temp, c.x, c.y);
     return { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
              occ: +(pop ? occ / pop : 0).toFixed(3), overlay: climateOverlay, seed: climateSeed,
-             next: +Math.max(0, climNext - simTime).toFixed(1) };
+             next: +Math.max(0, climNext - simTime).toFixed(1), season: (() => { const s = seasonInfo(); return { name: s.name, idx: s.idx, year: s.year, off: +s.off.toFixed(3) }; })() };
   },
   toggleClimate(v) { climateOverlay = v == null ? !climateOverlay : !!v; updateHUD(); return climateOverlay; },
   loadWorld,

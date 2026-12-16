@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -356,7 +356,8 @@ function tempAtGrid(gx, gy, t, s) {
   const ph = t * CFG.climDrift;
   const n1 = tileNoise(((gx + ph) / GW) * 6, (gy / GH) * 6, 6, s);
   const n2 = tileNoise(((gx + ph * 1.4) / GW) * 13, (gy / GH) * 13, 13, s + 37);
-  return clamp(0.65 * n1 + 0.35 * n2, 0, 1);
+  // 拉大冷热反差：噪声本身集中在 0.5 附近，放大 1.8 倍才能出现真正的寒流与暖流
+  return clamp(0.5 + (0.65 * n1 + 0.35 * n2 - 0.5) * 1.8, 0, 1);
 }
 function paintClimate() {
   const d = timg.data;
@@ -662,7 +663,7 @@ class Genome {
       land:    this.sl(15, 0.0, 1.0),      // 登陆：能离开水，去岸上吃腐殖
       stick:   this.sl(20, 0.0, 1.0),      // 黏着：和同伴抱在一起，变成多细胞（独占一格，不再和咬合共用）
       endo:    this.sl(21, 0.0, 1.0),      // 内共生：体内住着会吃光的小家伙
-      warmth:  this.g(19),                 // 体色偏暖的程度（让捕食者一眼看出不对）
+      tempOpt: this.g(19),                 // 适温：离这个水温越远，代谢越贵、长得越慢
       // ── 第四层：继承来的「恐惧罗盘」──
       fearBase: this.fearVector(),
       // ── 第六层：怀疑。高的人不太信祖先，会亲自去核实 ──
@@ -732,7 +733,7 @@ class Genome {
     set(16, 0.01);           // bite：第一只只会吃藻，吃肉要靠自己变异出来
     set(17, 0.35);           // reach
     set(18, 0.42);           // signal
-    set(19, 0.25);           // warmth
+    set(19, 0.50);           // tempOpt：适温，一开始不挑冷热
     set(13, 0.15);           // doubt：先信祖先，偶尔也会有不信的
     set(14, 0.04);           // deceit：默认诚实
     set(15, 0.02);           // land：默认离不开水
@@ -823,7 +824,7 @@ class Genome {
     set(5, 0.85);            // eff
     set(16, 0.95);           // bite
     set(17, 0.88);           // reach
-    set(19, 0.85);           // warmth
+    set(19, 0.50);           // tempOpt：适温，一开始不挑冷热
     set(13, 0.55);           // doubt：猎手不太信祖先，猎场是自己找的
     set(14, 0.72);           // deceit：喊一声「这里有吃的」，然后等着
 
@@ -873,7 +874,7 @@ class Genome {
     const r = rate ?? this.pheno().mut;
     for (let i = 0; i < GLEN; i++) {
       let v = this.b[i];
-      if (Math.random() < r) {
+      if (Math.random() < (i === 19 ? r * 3 : r)) {   // 适温位更容易变一点
         const mag = Math.max(1, Math.round(Math.abs(gauss()) * 11 * (Math.random() < 0.03 ? 5 : 1)));
         v += gauss() < 0 ? -mag : mag;
       }
@@ -988,6 +989,13 @@ class Cell {
     // 气候：寒流里慢而省，暖流里快而费
     const tl = sampleArr(temp, this.x, this.y);
     this.tloc = tl;
+    const tdev = Math.abs(tl - p.tempOpt);
+    this.tdev = tdev;
+    // 适温曲线：泛化者峰低而宽，特化者峰高而窄（0.5 是泛化者，越偏越专一）
+    const spec = Math.min(1, Math.abs(p.tempOpt - 0.5) * 2.2);
+    this.spec = spec;
+    const tfit = Math.max(0.12, (1 - 0.75 * tdev * (0.7 + 0.6 * spec)) * (1 + 1.00 * spec));
+    this.tfit = tfit;
 
     // 运动
     // 两栖的代价：上了岸的身体在水里笨，在水里的身体在岸上笨
@@ -1047,12 +1055,12 @@ class Cell {
     // 在岸上吃，会把地力一起吃掉——吃得越狠，这块地越快变成旱地
     if (landMap[idx] > 0.5) soil[idx] = Math.max(0, soil[idx] - take * CFG.soilBite);
     this.eaten += take;
-    const gain = take * CFG.energyPerNutrient * p.eff;
+    const gain = take * CFG.energyPerNutrient * p.eff * tfit;
     this.energy += gain;
     // 内共生：体内的光合体直接从光里榨能量，越靠近岸越亮
     if (p.endo > 0.02) {
       const lg = lightAt(this.x, this.y);
-      if (lg > 0.02) this.energy += p.endo * lg * CFG.photoGain * dt * (1 - 0.95 * cold) * (0.35 + 1.30 * tl);
+      if (lg > 0.02) this.energy += p.endo * lg * CFG.photoGain * dt * (1 - 0.95 * cold) * (0.35 + 1.30 * tl) * tfit;
     }
 
     // 代谢消耗
@@ -1169,9 +1177,9 @@ class Cell {
 
     // 生长（用能量换取体积）
     if (this.energy > 50 && this.r < p.maxR) {
-      const grow = Math.min(2.4 * dt * (0.35 + 1.30 * tl), p.maxR - this.r);
+      const grow = Math.min(2.4 * dt * (0.35 + 1.30 * tl) * tfit, p.maxR - this.r);
       this.r += grow;
-      this.energy -= 30 * dt * (0.50 + 1.00 * tl);
+      this.energy -= 30 * dt * (0.50 + 1.00 * tl) * tfit;
     }
 
     // 繁殖
@@ -1382,6 +1390,7 @@ function almanacHTML() {
     ['海平面 / 冰期', (st.sea * 100).toFixed(0) + '% / 第 ' + st.cycles + ' 轮'],
     ['板块（抬 / 沉）', st.tectonics.up + ' / ' + st.tectonics.down],
     ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
+    ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
     ['物种', st.species],
     ['怀疑 / 恐惧', (st.doubt * 100).toFixed(0) + '% / ' + (st.fear * 100).toFixed(0) + '%'],
@@ -1411,8 +1420,8 @@ function almanacHTML() {
   h += `</div><h2>人口曲线</h2>` + almSpark();
   h += `<h2>物种（${sp.length}）</h2>`;
   if (sp.length) {
-    h += `<table><tr><th>名字</th><th>数量</th><th>咬合</th><th>登陆</th><th>黏着</th><th>内共生</th></tr>` +
-      sp.map(s => `<tr><td>${almEsc(s.name)}</td><td>${s.n}</td><td>${s.bite}</td><td>${s.land}</td><td>${s.stick}</td><td>${s.endo}</td></tr>`).join('') + `</table>`;
+    h += `<table><tr><th>名字</th><th>数量</th><th>咬合</th><th>登陆</th><th>黏着</th><th>内共生</th><th>适温</th></tr>` +
+      sp.map(s => `<tr><td>${almEsc(s.name)}</td><td>${s.n}</td><td>${s.bite}</td><td>${s.land}</td><td>${s.stick}</td><td>${s.endo}</td><td>${(s.temp * 100).toFixed(0)}%</td></tr>`).join('') + `</table>`;
   } else h += `<div class="muted">还没有分化出物种</div>`;
   h += `<h2>王朝史（${dynasty.length} 场王座战 · ${reigns.length} 位王者）</h2>`;
   if (reigns.length) {
@@ -1479,7 +1488,7 @@ function serializeWorld() {
     deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor },
     cold, coldUntil,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
-             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand },
+             sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype },
     legendMatch, legendsBroken, speciesEstablished, speciesLogT, glacialCycles,
     nextTectonic, tecUp, tecDown,
     climateSeed, climNext,
@@ -1516,6 +1525,7 @@ function loadWorld(d) {
   sawDoubt = !!f.sawDoubt; sawLie = !!f.sawLie; sawLander = !!f.sawLander; sawMulti = !!f.sawMulti;
   sawBare = !!f.sawBare; sawSea = !!f.sawSea; sawEndo = !!f.sawEndo; sawRest = !!f.sawRest;
   sawLamarck = !!f.sawLamarck; sawSpecies = !!f.sawSpecies; sawHighStand = !!f.sawHighStand;
+  sawEcotype = !!f.sawEcotype;
   legendMatch = d.legendMatch; legendsBroken = d.legendsBroken;
   speciesEstablished = d.speciesEstablished; speciesLogT = d.speciesLogT;
   glacialCycles = d.glacialCycles;
@@ -3217,6 +3227,7 @@ function renderInspector() {
 <div class="row"><i>年龄</i><span>${c.age.toFixed(1)}s / 寿命 ${(p.lifespan * 0.75).toFixed(0)}~${(p.lifespan * 1.25).toFixed(0)}s</span></div>
 <div class="row"><i>能量</i><span>${c.energy.toFixed(0)}</span></div>
 <div class="row"><i>水温</i><span style="color:${tempAt(c.x, c.y) > 0.5 ? '#ffb07a' : '#8ad4ff'}">${(tempAt(c.x, c.y) * 100).toFixed(0)}%</span></div>
+<div class="row"><i>适温</i><span style="color:#ffcf8a">${(p.tempOpt * 100).toFixed(0)}% <span style="opacity:.5">· 失配 ${(Math.abs(tempAt(c.x, c.y) - p.tempOpt) * 100).toFixed(0)}%</span></span></div>
 <div class="row"><i>半径</i><span>${c.r.toFixed(2)} / ${p.maxR.toFixed(2)}</span></div>
 <div class="row"><i>速度</i><span>${p.speed.toFixed(2)}</span></div>
 <div class="row"><i>感官</i><span>${p.sense.toFixed(0)}</span></div>
@@ -3327,21 +3338,25 @@ let speciesTimer = 0;
 let speciesEstablished = 0;
 let sawSpecies = false;
 let speciesLogT = -99;
+const TEMP_DIM = 1.2;   // 适温在表型空间里的尺度
+let sawEcotype = false;
 
 function markerOf(c) {
-  // 四个维度：怎么吃、在哪活、是否抱团、体内住着谁（归一化到同一个尺度）
-  return [c.p.bite * 1.6, c.p.land * 1.2, c.p.stick * 1.4, c.p.endo * 1.4];
+  // 五个维度：怎么吃、在哪活、是否抱团、体内住着谁、喜欢什么水温（归一化到同一个尺度）
+  return [c.p.bite * 1.6, c.p.land * 1.2, c.p.stick * 1.4, c.p.endo * 1.4, c.p.tempOpt * TEMP_DIM];
 }
-function speciesName(cx, cy, cz, cw = 0) {
+function speciesName(cx, cy, cz, cw = 0, ct = 0.60) {
   const bite = cx / 1.6, land = cy / 1.2, stick = cz / 1.4, endo = cw / 1.4;
+  const temp = ct / TEMP_DIM;
+  const tempPre = temp < 0.38 ? '寒带' : (temp > 0.62 ? '热带' : '温带');
   const pre = land > 0.55 ? '陆生' : '';
   const body = bite > 0.28 ? '掠食者' : (stick > 0.55 ? '群体' : '藻食者');
-  return (endo > 0.35 ? '光合' : '') + pre + (endo > 0.35 && body === '藻食者' ? '者' : body);
+  return tempPre + (endo > 0.35 ? '光合' : '') + pre + (endo > 0.35 && body === '藻食者' ? '者' : body);
 }
 function reclusterSpecies() {
   const R = 0.5;
   for (const sp of species) {
-    sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; sp.sw = 0;
+    sp.n = 0; sp.sx = 0; sp.sy = 0; sp.sz = 0; sp.sw = 0; sp.st = 0;
     if (!sp.aw1) { sp.aw1 = new Float32Array(NH * NIN); sp.aw2 = new Float32Array(NOUT * NH); }
     else { sp.aw1.fill(0); sp.aw2.fill(0); }
   }
@@ -3350,11 +3365,11 @@ function reclusterSpecies() {
     const m = markerOf(c);
     let best = null, bd = R;
     for (const sp of species) {
-      const d = Math.hypot(m[0] - sp.cx, m[1] - sp.cy, m[2] - sp.cz, m[3] - (sp.cw || 0));
+      const d = Math.hypot(m[0] - sp.cx, m[1] - sp.cy, m[2] - sp.cz, m[3] - (sp.cw || 0), m[4] - (sp.ct || 0.6));
       if (d < bd) { bd = d; best = sp; }
     }
     if (best) {
-      c.sp = best; best.n++; best.sx += m[0]; best.sy += m[1]; best.sz += m[2]; best.sw += m[3];
+      c.sp = best; best.n++; best.sx += m[0]; best.sy += m[1]; best.sz += m[2]; best.sw += m[3]; best.st += m[4];
       const bw1 = c.brain.W1, bw2 = c.brain.W2;
       for (let k = 0; k < best.aw1.length; k++) best.aw1[k] += bw1[k];
       for (let k = 0; k < best.aw2.length; k++) best.aw2[k] += bw2[k];
@@ -3367,15 +3382,15 @@ function reclusterSpecies() {
     const group = [seedC];
     for (let i = free.length - 1; i >= 0; i--) {
       const mm = markerOf(free[i]);
-      if (Math.hypot(mm[0] - sm[0], mm[1] - sm[1], mm[2] - sm[2], mm[3] - sm[3]) < R) group.push(free.splice(i, 1)[0]);
+      if (Math.hypot(mm[0] - sm[0], mm[1] - sm[1], mm[2] - sm[2], mm[3] - sm[3], mm[4] - sm[4]) < R) group.push(free.splice(i, 1)[0]);
     }
     if (group.length >= 6) {
-      let sx = 0, sy = 0, sz = 0, sw = 0;
-      for (const c of group) { const mm = markerOf(c); sx += mm[0]; sy += mm[1]; sz += mm[2]; sw += mm[3]; }
-      const sp = { cx: sx / group.length, cy: sy / group.length, cz: sz / group.length, cw: sw / group.length,
-                   n: group.length, sx, sy, sz, sw, grid: new Float32Array(NCELL), born: simTime, est: 0,
+      let sx = 0, sy = 0, sz = 0, sw = 0, st = 0;
+      for (const c of group) { const mm = markerOf(c); sx += mm[0]; sy += mm[1]; sz += mm[2]; sw += mm[3]; st += mm[4]; }
+      const sp = { cx: sx / group.length, cy: sy / group.length, cz: sz / group.length, cw: sw / group.length, ct: st / group.length,
+                   n: group.length, sx, sy, sz, sw, st, grid: new Float32Array(NCELL), born: simTime, est: 0,
                    aw1: new Float32Array(NH * NIN), aw2: new Float32Array(NOUT * NH) };
-      sp.name = speciesName(sp.cx, sp.cy, sp.cz, sp.cw);
+      sp.name = speciesName(sp.cx, sp.cy, sp.cz, sp.cw, sp.ct);
       for (const c of group) c.sp = sp;
       for (const c of group) {
         for (let k = 0; k < sp.aw1.length; k++) sp.aw1[k] += c.brain.W1[k];
@@ -3386,13 +3401,21 @@ function reclusterSpecies() {
   }
   for (const sp of species) {
     if (sp.n > 0) {
-      sp.cx = sp.sx / sp.n; sp.cy = sp.sy / sp.n; sp.cz = sp.sz / sp.n; sp.cw = sp.sw / sp.n;
+      sp.cx = sp.sx / sp.n; sp.cy = sp.sy / sp.n; sp.cz = sp.sz / sp.n; sp.cw = sp.sw / sp.n; sp.ct = sp.st / sp.n;
       for (let k = 0; k < sp.aw1.length; k++) sp.aw1[k] /= sp.n;
       for (let k = 0; k < sp.aw2.length; k++) sp.aw2[k] /= sp.n;
     }
+    const nm = speciesName(sp.cx, sp.cy, sp.cz, sp.cw, sp.ct);
+    if (sp.est === 0) sp.name = nm;   // 未定性前名字跟着走；定型后名字不再改口
     sp.est = sp.n >= 8 ? 1 : 0;
   }
   for (let i = species.length - 1; i >= 0; i--) if (species[i].n === 0) species.splice(i, 1);
+  if (!sawEcotype) {
+    const estSp = species.filter(s => s.est === 1);
+    const hasCold = estSp.some(s => (s.ct || 0) / TEMP_DIM < 0.42);
+    const hasWarm = estSp.some(s => (s.ct || 0) / TEMP_DIM > 0.58);
+    if (hasCold && hasWarm) { sawEcotype = true; log('一条血脉分成了两支 · 寒带与热带，同源而异温'); }
+  }
 
   // 同种密度网格（供「同种相争」用）
   for (const sp of species) sp.grid.fill(0);
@@ -3469,6 +3492,17 @@ function updateHUD() {
   // 撒谎者：把危险喊成安全的那种人
   let lies = 0;
   for (const c of cells) if (c.p.deceit > 0.52) lies++;
+  // 适温：每个个体自己偏好的水温，以及它们此刻离适温有多远
+  let tOptSum = 0, tMisSum = 0, tFitSum = 0, ecoCold = 0, ecoMid = 0, ecoWarm = 0;
+  for (const c of cells) {
+    tOptSum += c.p.tempOpt;
+    tMisSum += c.tdev == null ? Math.abs(c.tloc - c.p.tempOpt) : c.tdev;
+    tFitSum += c.tfit == null ? 1 : c.tfit;
+    if (c.p.tempOpt < 0.38) ecoCold++;
+    else if (c.p.tempOpt > 0.62) ecoWarm++;
+    else ecoMid++;
+  }
+  const ecoTxt = `<div><span class="k">适温</span><b style="color:#ffcf8a">${(pop ? tOptSum / pop * 100 : 0).toFixed(0)}%</b> <span style="opacity:.4">失配 ${(pop ? tMisSum / pop * 100 : 0).toFixed(0)}% · 拟合 ${(pop ? tFitSum / pop * 100 : 100).toFixed(0)}% · 寒/温/热 ${ecoCold}/${ecoMid}/${ecoWarm}</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -3512,6 +3546,7 @@ function updateHUD() {
 <div><span class="k">地力</span><b style="color:#c8b48a">${(soilMean * 100).toFixed(0)}%</b> <span style="opacity:.4">旱地 ${(bare * 100).toFixed(0)}%</span></div>
 <div><span class="k">板块</span><b style="color:#ffd28a">${tecUp} 抬 · ${tecDown} 沉</b> <span style="opacity:.4">下一次 ${Math.max(0, nextTectonic - simTime).toFixed(0)}s 后</span></div>
 <div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}%${climateOverlay ? ' · 温度图' : ''}</span></div>
+${ecoTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -3608,6 +3643,34 @@ function releaseSettler() {
   }
   cam.x = CFG.world / 2; cam.y = CFG.world / 2;
   log('你往浅滩上放进了 3 只陆生种 · ' + gen.hex(4));
+}
+
+/* 神迹：在最冷与最暖的水里各放下一群适温种——看它们能不能守住自己的水温 */
+function releaseEco() {
+  let coldI = -1, warmI = -1, cMin = 2, wMax = -1;
+  for (let i = 0; i < NCELL; i++) {
+    if (landMap[i] > 0.5) continue;
+    if (temp[i] < cMin) { cMin = temp[i]; coldI = i; }
+    if (temp[i] > wMax) { wMax = temp[i]; warmI = i; }
+  }
+  if (coldI < 0 || warmI < 0 || coldI === warmI) return;
+  const spots = [[coldI, clamp(cMin + 0.02, 0.05, 0.25)], [warmI, clamp(wMax - 0.02, 0.75, 0.95)]];
+  let n = 0;
+  for (const [idx, opt] of spots) {
+    const bx = ((idx % GW) + 0.5) * GS, by = (((idx / GW) | 0) + 0.5) * GS;
+    const gen = Genome.seeded();
+    gen.b[19] = clamp(Math.round(opt * 255), 0, 255);
+    const p = gen.pheno();
+    for (let k = 0; k < 3; k++) {
+      const c = new Cell(gen.child(0.01), (bx + rnd(-45, 45) + CFG.world) % CFG.world,
+                         (by + rnd(-45, 45) + CFG.world) % CFG.world, p.birthR * 1.6, 90, 0, null);
+      c.divideFlash = 1;
+      cells.push(c);
+      puffs.push({ x: c.x, y: c.y, r: c.r * 2, hue: opt < 0.5 ? 205 : 30, t: 0 });
+      n++;
+    }
+  }
+  log('你在最冷和最暖的水里各放下了一群适温种 · ' + n + ' 只，它们只认自己的水温');
 }
 
 /* 神迹：把会吃光的生命放进浅海——看光合能不能被吃掉、又被带进别的身体里 */
@@ -3970,6 +4033,7 @@ function reset() {
   sawHighStand = false;
   nextTectonic = CFG.tecFirst; tecUp = 0; tecDown = 0;
   species.length = 0; speciesTimer = 0; speciesEstablished = 0; sawSpecies = false;
+  sawEcotype = false;
   sawCulture = false;
   sawStale = false;
   legendsBroken = 0; sawDoubt = false; sawLie = false;
@@ -4056,6 +4120,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
   else if (e.key === 'p' || e.key === 'P') releasePhoto();
+  else if (e.key === 'z' || e.key === 'Z') releaseEco();
   else if (e.key === 'q' || e.key === 'Q') { climateOverlay = !climateOverlay; updateHUD(); }
   else if (e.key === 't' || e.key === 'T') toggleTree();
   else if (e.key === 'h' || e.key === 'H') toggleChronicle();
@@ -4198,6 +4263,16 @@ window.__LIFE__ = {
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
       endo: cells.filter(c => c.p.endo > 0.25).length,
       endoAvg: +(pop ? cells.reduce((s, c) => s + c.p.endo, 0) / pop : 0).toFixed(3),
+      tempOpt: +(pop ? cells.reduce((s, c) => s + c.p.tempOpt, 0) / pop : 0).toFixed(3),
+      tempOptMin: +(pop ? cells.reduce((m, c) => Math.min(m, c.p.tempOpt), 1) : 0).toFixed(3),
+      tempOptMax: +(pop ? cells.reduce((m, c) => Math.max(m, c.p.tempOpt), 0) : 0).toFixed(3),
+      tempMis: +(pop ? cells.reduce((s, c) => s + (c.tdev == null ? Math.abs(c.tloc - c.p.tempOpt) : c.tdev), 0) / pop : 0).toFixed(3),
+      tempFit: +(pop ? cells.reduce((s, c) => s + (c.tfit == null ? 1 : c.tfit), 0) / pop : 1).toFixed(3),
+      ecotypes: {
+        cold: cells.filter(c => c.p.tempOpt < 0.38).length,
+        mid: cells.filter(c => c.p.tempOpt >= 0.38 && c.p.tempOpt <= 0.62).length,
+        warm: cells.filter(c => c.p.tempOpt > 0.62).length,
+      },
       resting: cells.filter(c => c.out[3] > 0.5).length,
       lamarck: sawLamarck,
       species: species.filter(s => s.est === 1).length,
@@ -4206,9 +4281,10 @@ window.__LIFE__ = {
   },
   speciesList() {
     return species.filter(s => s.est === 1).sort((a, b) => b.n - a.n)
-      .map(s => ({ name: s.name, n: s.n, bite: +(s.cx / 1.6).toFixed(2), land: +(s.cy / 1.2).toFixed(2), stick: +(s.cz / 1.4).toFixed(2), endo: +((s.cw || 0) / 1.4).toFixed(2) }));
+      .map(s => ({ name: s.name, n: s.n, bite: +(s.cx / 1.6).toFixed(2), land: +(s.cy / 1.2).toFixed(2), stick: +(s.cz / 1.4).toFixed(2), endo: +((s.cw || 0) / 1.4).toFixed(2), temp: +((s.ct || 0) / TEMP_DIM).toFixed(2) }));
   },
   photo() { releasePhoto(); },
+  eco() { releaseEco(); },
   tree() { toggleTree(); return lineageOpen; },
   treeMode() { return cycleTreeMode(); },
   /* 文化测量：全族恐惧罗盘的平均值、最强方向、以及「已经继承到的记忆」有多强 */

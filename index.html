@@ -181,6 +181,43 @@
                   border-radius: 6px; font-weight: 400; letter-spacing: .08em; cursor: pointer; }
   #snap .btns b:hover { background: rgba(120,240,215,.08); }
   #snap .tl { opacity: .42; margin-top: 8px; line-height: 1.6; }
+  /* 时间之河 */
+  #river {
+    position: fixed; left: 50%; bottom: 62px; transform: translateX(-50%);
+    width: 600px; max-width: 94vw; display: none; z-index: 9;
+    padding: 10px 14px 9px;
+    background: linear-gradient(180deg, rgba(6,18,22,.95), rgba(4,12,16,.97));
+    border: 1px solid rgba(120,240,215,.18); border-radius: 10px;
+    backdrop-filter: blur(9px); box-shadow: 0 18px 50px rgba(0,0,0,.6);
+    font-size: 10px; letter-spacing: .05em; color: #b8eee2;
+  }
+  #river.on { display: block; animation: fadein .25s ease forwards; }
+  #river .th { opacity: .55; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  #river .th b { font-weight: 400; opacity: .7; cursor: pointer; }
+  #river .th b:hover { opacity: 1; }
+  #river .track { position: relative; height: 46px; margin: 4px 14px 0; }
+  #river .track:before {
+    content: ''; position: absolute; left: 0; right: 0; top: 23px; height: 1px;
+    background: linear-gradient(90deg, rgba(120,240,215,.08), rgba(120,240,215,.42), rgba(255,224,138,.55));
+  }
+  #river .drop {
+    position: absolute; top: 0; width: 34px; margin-left: -17px; padding: 0; border: 0;
+    background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: center; cursor: pointer;
+  }
+  #river .drop i {
+    display: block; width: 9px; height: 9px; margin: 19px auto 0; border-radius: 50%;
+    background: #7fe6d0; box-shadow: 0 0 8px rgba(127,230,208,.55); transition: transform .15s;
+  }
+  #river .drop em {
+    display: block; font-style: normal; opacity: .45; font-size: 8.5px; margin-top: 13px; white-space: nowrap;
+  }
+  #river .drop:hover i { transform: scale(1.55); }
+  #river .drop:hover em { opacity: 1; }
+  #river .drop.now i { background: #ffe08a; box-shadow: 0 0 11px rgba(255,224,138,.85); transform: scale(1.2); }
+  #river .drop.now em { opacity: .85; color: #ffe08a; }
+  #river .drop.future i { background: transparent; border: 1px solid rgba(127,230,208,.55); box-shadow: none; }
+  #river .drop.future em { opacity: .25; }
+  #river .tl { opacity: .45; margin-top: 6px; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -189,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · E 世界志 · G 快照 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -218,6 +255,11 @@
   <div id="snapBody"></div>
   <div class="btns"><b id="snapDl">下载快照 .json</b><b id="snapOpen">载入快照…</b></div>
   <div class="tl" id="snapLg"></div>
+</div>
+<div id="river">
+  <div class="th"><span>时间之河 · 每 30 秒留一滴水 · 点任意一滴，世界回到那一刻</span><b id="riverX">关闭</b></div>
+  <div class="track" id="riverTrack"></div>
+  <div class="tl" id="riverLg"></div>
 </div>
 <input type="file" id="saveFile" accept=".json,application/json" style="display:none">
 <div id="title">
@@ -1130,6 +1172,7 @@ function renderChronicle() {
 
 function toggleChronicle(force) {
   chronOpen = force === undefined ? !chronOpen : !!force;
+  if (chronOpen && riverOpen) toggleRiver(false);
   document.getElementById('chron').classList.toggle('on', chronOpen);
   const st = document.getElementById('stats');
   if (st) st.style.visibility = chronOpen ? 'hidden' : 'visible';
@@ -1414,7 +1457,8 @@ function downloadSnapshot() {
   return snap;
 }
 
-function loadSnapshot(obj) {
+function loadSnapshot(obj, opts) {
+  opts = opts || {};
   if (!obj || typeof obj !== 'object') throw new Error('这不是一个快照文件');
   if (obj.kind === 'first-life-snapshot') {
     const calc = fnv1a(JSON.stringify({ world: obj.world, store: obj.store || {} }));
@@ -1434,9 +1478,14 @@ function loadSnapshot(obj) {
     renderMirrorBoard();
     renderDynasty();
     renderSnap();
+    if (!opts.keepRiver && !riverHold) riverRestart();
     return { ok: true, kind: 'snapshot', checksum: calc };
   }
-  if (obj.ver === SAVE_VER) { loadWorld(obj); return { ok: true, kind: 'world' }; }
+  if (obj.ver === SAVE_VER) {
+    loadWorld(obj);
+    if (!opts.keepRiver && !riverHold) riverRestart();
+    return { ok: true, kind: 'world' };
+  }
   throw new Error('读不出这个文件（未知格式或版本）');
 }
 
@@ -1466,12 +1515,99 @@ function toggleSnap(force) {
     if (duelOpen) toggleDuel(false);
     if (chronOpen) toggleChronicle(false);
     if (lineageOpen) toggleTree();
+    if (riverOpen) toggleRiver(false);
     closeInspector();
   }
   const el = document.getElementById('snap');
   if (el) el.classList.toggle('on', snapOpen);
   if (snapOpen) renderSnap();
   return snapOpen;
+}
+
+/* ── 时间之河：每 30 秒模拟时间在河里留一滴完整快照；点一滴就回到那一刻 ── */
+const RIVER_STEP = 30;
+const RIVER_MAX = 24;
+let river = [];
+let nextRiverT = RIVER_STEP;
+let riverOpen = false;
+let riverHold = false;
+let riverMs = 0;
+
+function riverSample() {
+  if (riverHold) return null;
+  const t0 = performance.now();
+  const snap = buildSnapshot();
+  const json = JSON.stringify(snap);
+  const e = { t: snap.meta.t, gen: snap.meta.gen, pop: snap.meta.pop, species: snap.meta.species, checksum: snap.checksum, json };
+  // 改道之后，新落下的一滴会顶掉同刻及更晚的旧未来
+  while (river.length && river[river.length - 1].t >= e.t) river.pop();
+  while (river.length > RIVER_MAX) river.shift();
+  river.push(e);
+  while (river.length > RIVER_MAX) river.shift();
+  nextRiverT = simTime + RIVER_STEP;
+  riverMs += ((performance.now() - t0) - riverMs) * 0.3;
+  if (riverOpen) renderRiver();
+  return e;
+}
+
+function riverRestart() {
+  river = [];
+  nextRiverT = simTime;
+  riverSample();
+}
+
+function riverTravel(i) {
+  const e = river[i];
+  if (!e) return null;
+  const snap = JSON.parse(e.json);
+  loadSnapshot(snap, { keepRiver: true });
+  nextRiverT = simTime + RIVER_STEP;
+  log('时间之河 · 回到 ' + fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代 · ' + cells.length + ' 只');
+  persistLocal();
+  if (riverOpen) renderRiver();
+  return { ok: true, index: i, t: e.t, gen: e.gen, pop: e.pop, checksum: e.checksum };
+}
+
+function renderRiver() {
+  const track = document.getElementById('riverTrack');
+  const lg = document.getElementById('riverLg');
+  if (!track) return;
+  const n = river.length;
+  if (!n) {
+    track.innerHTML = '';
+    if (lg) lg.textContent = '河里还没有水 · 每 ' + RIVER_STEP + ' 秒落一滴';
+    return;
+  }
+  let cur = -1;
+  for (let i = 0; i < n; i++) if (river[i].t <= simTime + 0.06) cur = i;
+  let lastLabX = -100;
+  track.innerHTML = river.map((e, i) => {
+    const x = n === 1 ? 50 : (i / (n - 1)) * 100;
+    const future = e.t > simTime + 0.06;
+    const cls = i === cur ? ' now' : (future ? ' future' : '');
+    let lab = '';
+    if (x - lastLabX >= 6.4) { lab = fmtClock(e.t); lastLabX = x; }
+    const tip = `${fmtClock(e.t)} · 第 ${e.gen} 代 · ${e.pop} 只 · ${e.species} 物种 · 校验 ${e.checksum}${i === cur ? ' · 最新一滴' : ''}`;
+    return `<button class="drop${cls}" style="left:${x}%" data-i="${i}" title="${tip}"><i></i><em>${lab}</em></button>`;
+  }).join('');
+  const curT = cur >= 0 ? fmtClock(river[cur].t) : '—';
+  if (lg) lg.textContent = `河里 ${n} / ${RIVER_MAX} 滴 · 每 ${RIVER_STEP} 秒一滴 · 此刻 ${fmtClock(simTime)} · 最新一滴 ${curT} · 下一滴 ${fmtClock(nextRiverT)} · 点一滴回到那一刻（空心 = 改道前留下的旧未来）`;
+}
+
+function toggleRiver(force) {
+  riverOpen = force === undefined ? !riverOpen : !!force;
+  if (riverOpen) {
+    if (snapOpen) toggleSnap(false);
+    if (mirrorOpen) toggleMirror(false);
+    if (duelOpen) toggleDuel(false);
+    if (chronOpen) toggleChronicle(false);
+    if (lineageOpen) toggleTree();
+    closeInspector();
+  }
+  const el = document.getElementById('river');
+  if (el) el.classList.toggle('on', riverOpen);
+  if (riverOpen) renderRiver();
+  return riverOpen;
 }
 
 function readSaveFile(file) {
@@ -1589,6 +1725,7 @@ function renderMirror() {
 
 function toggleMirror(force) {
   mirrorOpen = force === undefined ? !mirrorOpen : !!force;
+  if (mirrorOpen && riverOpen) toggleRiver(false);
   document.getElementById('mirror').classList.toggle('on', mirrorOpen);
   if (mirrorOpen) renderMirror();
   return mirrorOpen;
@@ -1765,6 +1902,7 @@ async function runMirror(n = 8, secs = 30) {
   const snap = serializeWorld();
   const wasPaused = paused;
   paused = true;
+  riverHold = true;
   const realRandom = Math.random;
   const stepCount = Math.round(secs * 60);
   const seed = (Date.now() & 0x7fffffff) || 1;
@@ -1791,6 +1929,7 @@ async function runMirror(n = 8, secs = 30) {
     Math.random = realRandom;
     loadWorld(snap);
     paused = wasPaused;
+    riverHold = false;
     mirrorBusy = false;
     renderMirror();
   }
@@ -1848,6 +1987,7 @@ function renderDuel() {
 
 function toggleDuel(force) {
   duelOpen = force === undefined ? !duelOpen : !!force;
+  if (duelOpen && riverOpen) toggleRiver(false);
   document.getElementById('duel').classList.toggle('on', duelOpen);
   if (duelOpen) renderDuel();
   return duelOpen;
@@ -1875,6 +2015,7 @@ async function runDuel(n = 16, secs = 20) {
   const snap = serializeWorld();
   const wasPaused = paused;
   paused = true;
+  riverHold = true;
   const realRandom = Math.random;
   const stepCount = Math.round(secs * 60);
   const seed = (Date.now() & 0x7fffffff) || 1;
@@ -1907,6 +2048,7 @@ async function runDuel(n = 16, secs = 20) {
     Math.random = realRandom;
     loadWorld(snap);
     paused = wasPaused;
+    riverHold = false;
     duelBusy = false;
   }
   let aw = 0, bw = 0;
@@ -2254,6 +2396,9 @@ function step(dt) {
     sawDoubt = true;
     log('有生命走进了传说里的死地 · 那里什么也没有 · 传说被撕开一道口子');
   }
+
+  // 时间之河：每 30 秒模拟时间留一滴完整快照
+  if (!riverHold && simTime >= nextRiverT) riverSample();
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -3391,6 +3536,7 @@ function drawLineageTree() {
 
 function toggleTree() {
   lineageOpen = !lineageOpen;
+  if (lineageOpen && riverOpen) toggleRiver(false);
   const el = document.getElementById('tree');
   if (!el) return;
   el.classList.toggle('on', lineageOpen);
@@ -3447,6 +3593,7 @@ function reset() {
   cells[0].drift = 0;
   lineage.set(cells[0].id, { parentId: null, children: [], gen: 0, drift: 0, alive: true, born: 0, id: cells[0].id });
   log('第一个生命睁开了眼');
+  if (!riverHold) riverRestart();
 }
 
 let last = performance.now(), acc = 0;
@@ -3495,13 +3642,14 @@ window.addEventListener('keydown', e => {
   else if (e.key === 's' || e.key === 'S') downloadSnapshot();
   else if (e.key === 'o' || e.key === 'O') openSaveFile();
   else if (e.key === 'g' || e.key === 'G') toggleSnap();
+  else if (e.key === 'y' || e.key === 'Y') toggleRiver();
   else if (e.key === 'k' || e.key === 'K') extractGenome();
   else if (e.key === 'v' || e.key === 'V') releaseVial();
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
   else if (e.key === 'w' || e.key === 'W') { if (!duelBusy) runDuel(); }
   else if (e.key === 'd' || e.key === 'D') toggleDuel();
   else if (e.key === 'e' || e.key === 'E') exportAlmanac();
-  else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); if (duelOpen) toggleDuel(false); if (snapOpen) toggleSnap(false); closeInspector(); }
+  else if (e.key === 'Escape') { if (mirrorOpen) toggleMirror(false); if (duelOpen) toggleDuel(false); if (snapOpen) toggleSnap(false); if (riverOpen) toggleRiver(false); closeInspector(); }
   else if (e.key === 'b' || e.key === 'B') releasePredator();
   else if (e.key === 'l' || e.key === 'L') releaseSettler();
   else if (e.key === 'c' || e.key === 'C') releaseMulti();
@@ -3532,6 +3680,11 @@ document.getElementById('saveFile').addEventListener('change', handleSaveFile);
 document.getElementById('snapDl').addEventListener('click', downloadSnapshot);
 document.getElementById('snapOpen').addEventListener('click', openSaveFile);
 document.getElementById('snapX').addEventListener('click', () => toggleSnap(false));
+document.getElementById('riverX').addEventListener('click', () => toggleRiver(false));
+document.getElementById('riverTrack').addEventListener('click', e => {
+  const b = e.target.closest('.drop');
+  if (b) riverTravel(+b.dataset.i);
+});
 window.addEventListener('dragover', e => { e.preventDefault(); });
 window.addEventListener('drop', e => {
   e.preventDefault();
@@ -3548,6 +3701,7 @@ reset();
     try {
       loadWorld(JSON.parse(bootSaved));
       log('从上一夜的存档里醒来 · ' + fmtClock(simTime) + ' · 第 ' + maxGeneration + ' 代');
+      riverRestart();
     } catch (e) { console.warn('save restore failed', e); }
   }
 }
@@ -3638,6 +3792,10 @@ window.__LIFE__ = {
   exportSnapshot: downloadSnapshot,
   loadSnapshot,
   toggleSnap,
+  river() { return river.map((e, i) => ({ i, t: e.t, gen: e.gen, pop: e.pop, species: e.species, checksum: e.checksum })); },
+  riverTravel,
+  riverInfo() { return { n: river.length, step: RIVER_STEP, max: RIVER_MAX, next: +nextRiverT.toFixed(1), ms: +riverMs.toFixed(1), open: riverOpen }; },
+  toggleRiver,
   loadWorld,
   persist: persistLocal,
   clearSave() { clearLocalSave(); },

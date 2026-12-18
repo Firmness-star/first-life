@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · U 风暴 · I 落雷 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · U 风暴 · I 落雷 · A 放火 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -1474,6 +1474,7 @@ class Cell {
     if (cause === 'prey') deathBy.prey++;
     else if (cause === 'meteor') deathBy.meteor++;
     else if (cause === 'bolt') deathBy.bolt++;
+    else if (cause === 'burn') deathBy.burn++;
     else if (this.energy <= 0) deathBy.starve++;
     else deathBy.age++;
     const amt = clamp(0.12 + this.r * 0.055 + this.energy / 400, 0.05, 0.9);
@@ -1514,11 +1515,13 @@ let legendMatch = 100;
 let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false, sawRest = false, sawLamarck = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
-const deathBy = { starve: 0, age: 0, prey: 0, meteor: 0, bolt: 0 };
+const deathBy = { starve: 0, age: 0, prey: 0, meteor: 0, bolt: 0, burn: 0 };
 let cold = 0, coldUntil = 0, meteorCount = 0, coldCount = 0;
 const shocks = [];
 const bolts = [];
 let boltCount = 0, boltKills = 0, boltBurns = 0;
+const fire = new Float32Array(NCELL);   // 野火：每格剩余燃烧秒数
+let fireActive = 0, fireIgnitions = 0, fireDeaths = 0;
 const brushDots = [];
 let painting = false, paintMode = null;
 let lastPaintX = 0, lastPaintY = 0;
@@ -1549,7 +1552,7 @@ function fmtClock(t) {
 function chronKind(msg) {
   if (/物种|分化|灭绝|活下来/.test(msg)) return 'species';
   if (/传说|撒谎|谎言|怀疑|恐惧|学会|写进染色体|用进废退/.test(msg)) return 'mind';
-  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山|潮水|潮汐|风暴|气旋|雷|闪电|焦土/.test(msg)) return 'earth';
+  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山|潮水|潮汐|风暴|气旋|雷|闪电|焦土|野火|灰/.test(msg)) return 'earth';
   return 'life';
 }
 
@@ -1626,7 +1629,8 @@ function almanacHTML() {
     ['季节', '第 ' + st.season.year + ' 年 · ' + st.season.name + '（水温偏移 ' + (st.season.off >= 0 ? '+' : '') + (st.season.off * 100).toFixed(0) + '%）'],
     ['昼夜', '第 ' + st.day.day + ' 日 ' + String(Math.floor(st.day.hour)).padStart(2, '0') + ':' + String(Math.floor((st.day.hour % 1) * 60)).padStart(2, '0') + ' · ' + (st.day.night ? '夜' : '昼') + '（光 ' + (st.day.light * 100).toFixed(0) + '%）'],
     ['风暴（此刻 / 累计）', st.storms.n + ' / ' + st.storms.count + ' · 下一次 ' + st.storms.next + 's 后'],
-    ['雷电（道 / 劈死 / 焦土）', st.bolt.count + ' / ' + st.bolt.kills + ' 只 / ' + st.bolt.burns + ' 格'],
+  ['雷电（道 / 劈死 / 焦土）', st.bolt.count + ' / ' + st.bolt.kills + ' 只 / ' + st.bolt.burns + ' 格'],
+  ['野火（在烧 / 点燃 / 烧死）', st.fire.active + ' 格 / ' + st.fire.ignitions + ' / ' + st.fire.deaths + ' 只'],
     ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
     ['习得适温（均偏移 / 次）', (st.tempLearn.mean * 100).toFixed(1) + '% / ' + st.tempLearn.n],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
@@ -1740,10 +1744,11 @@ function unb64f32(str) { return new Float32Array(unb64(str).buffer); }
 function serializeWorld() {
   return {
     ver: SAVE_VER, t: simTime, uid, births, deaths, maxGeneration,
-    deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor, bolt: deathBy.bolt },
+    deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor, bolt: deathBy.bolt, burn: deathBy.burn },
     cold, coldUntil,
     storms: storms.map(st => ({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power, nb: st.nextBolt })),
     boltCount, boltKills, boltBurns,
+    fire: b64f32(fire), fireIgnitions, fireDeaths,
     nextStorm, stormCount,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo,
@@ -1781,11 +1786,15 @@ function loadWorld(d) {
   deathBy.starve = d.deathBy.starve; deathBy.age = d.deathBy.age; deathBy.prey = d.deathBy.prey;
   deathBy.meteor = d.deathBy.meteor || 0;
   deathBy.bolt = d.deathBy.bolt || 0;
+  deathBy.burn = d.deathBy.burn || 0;
   cold = d.cold || 0; coldUntil = d.coldUntil || 0; shocks.length = 0; brushDots.length = 0;
   storms.length = 0;
   if (Array.isArray(d.storms)) for (const st of d.storms) storms.push({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power,
       nextBolt: st.nb != null ? st.nb : simTime + rnd(CFG.boltEveryMin, CFG.boltEveryMax) });
   boltCount = d.boltCount || 0; boltKills = d.boltKills || 0; boltBurns = d.boltBurns || 0;
+  if (d.fire) fire.set(unb64f32(d.fire)); else fire.fill(0);
+  fireIgnitions = d.fireIgnitions || 0; fireDeaths = d.fireDeaths || 0; fireActive = 0;
+  for (let i = 0; i < NCELL; i++) if (fire[i] > 0) fireActive++;
   bolts.length = 0;
   stormCount = d.stormCount || 0;
   nextStorm = d.nextStorm != null ? d.nextStorm : simTime + CFG.stormMin;
@@ -2802,6 +2811,7 @@ function step(dt) {
   stepField(dt);
   stepSig(dt);
   stepStorms(dt);
+  stepFire(dt);
 
   // 物种聚类：每 2 秒重分一次「它是什么」
   speciesTimer += dt;
@@ -3388,6 +3398,27 @@ function draw(t) {
     ctx.globalCompositeOperation = 'source-over';
   }
 
+  // 野火：一格一格的火焰（随燃烧剩余时间起伏，火尽自暗）
+  if (fireActive > 0) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let gy = 0; gy < GH; gy++) {
+      for (let gx = 0; gx < GW; gx++) {
+        const i = gy * GW + gx;
+        const fv = fire[i];
+        if (fv <= 0) continue;
+        const wx = (gx + 0.5) * GS, wy = (gy + 0.5) * GS;
+        const px = cam.x + wrapD(wx - cam.x), py = cam.y + wrapD(wy - cam.y);
+        if (Math.abs(px - cam.x) > lastView || Math.abs(py - cam.y) > lastView) continue;
+        const fl = 0.78 + 0.22 * Math.sin(simTime * 9 + i * 1.7);
+        const k = Math.min(1, fv / 5) * fl;
+        ctx.fillStyle = `rgba(255,${Math.round(70 + 72 * k)},${Math.round(8 + 22 * k)},${(0.16 + 0.22 * k).toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(px, py, GS * (0.70 + 0.5 * k), 0, TAU); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   // 生命（按环形拓扑取最近的那一份）
   for (const st of storms) {
     const px = cam.x + wrapD(st.x - cam.x), py = cam.y + wrapD(st.y - cam.y);
@@ -3944,6 +3975,7 @@ function updateHUD() {
   const dayTxt = `<div><span class="k">时辰</span><b style="color:${di.night ? '#a8c8ff' : '#ffe08a'}">${di.night ? '夜' : '昼'}</b> <span style="opacity:.4">第 ${di.day} 日 ${hh}:${mm} · 光 ${(di.light * 100).toFixed(0)}%</span></div>`;
   const stormTxt = `<div><span class="k">风暴</span><b style="color:#bfe6ff">${storms.length}</b> <span style="opacity:.4">${storms.length ? '风圈 ' + storms.map(s => Math.round(s.r)).join(' / ') + 'px · ' : ''}下一次 ${Math.max(0, nextStorm - simTime).toFixed(0)}s 后 · 累计 ${stormCount}</span></div>`;
   const boltTxt = `<div><span class="k">雷电</span><b style="color:#cfe6ff">${boltCount}</b> <span style="opacity:.4">道 · 劈死 ${boltKills} 只 · 焦土 ${boltBurns} 格</span></div>`;
+  const fireTxt = `<div><span class="k">野火</span><b style="color:#ff9a5a">${fireActive}</b> <span style="opacity:.4">格在烧 · 累计点燃 ${fireIgnitions} · 烧死 ${fireDeaths}</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -3992,6 +4024,7 @@ ${ecoTxt}
 ${dayTxt}
 ${stormTxt}
 ${boltTxt}
+${fireTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -4513,6 +4546,8 @@ function stepStorms(dt) {
         if (lift > 0) { mem[i] -= lift; field[i] = Math.min(1.05, field[i] + lift * 2.6); }
         // 雨：落在陆地上的水把地力慢慢补回来
         if (landMap[i] > 0.5 && soil[i] < 1) soil[i] = Math.min(1, soil[i] + 0.10 * f * env * dt);
+        // 雨也会把野火浇灭
+        if (fire[i] > 0) fire[i] = Math.max(0, fire[i] - 4 * f * env * dt);
       }
     }
     // 雷：风圈里随机落下一道闪电
@@ -4580,16 +4615,88 @@ function lightningAt(tx, ty, quiet = false) {
     if (killed > 0) log('雷劈了下来 · 劈死 ' + killed + ' 只 · 伤 ' + hurt + ' 只' + (burned >= 10 ? ' · 焦土 ' + burned + ' 格' : ''));
     else if (burned >= 12) log('雷落在陆地上 · 烧起 ' + burned + ' 格焦土');
   }
+  if (burned > 0 && Math.random() < 0.55) igniteAt(x, y, R * 0.55);
   return { x: +x.toFixed(0), y: +y.toFixed(0), killed, hurt, burned };
+}
+
+/* ── 野火：雷点燃干燥的陆地，沿着地力一格一格烧过去，雨能浇灭它 ── */
+function igniteAt(wx, wy, radius = 70) {
+  if (typeof wx !== 'number' || typeof wy !== 'number') {
+    if (cells.length) { const c0 = cells[(Math.random() * cells.length) | 0]; wx = c0.x + rnd(-30, 30); wy = c0.y + rnd(-30, 30); }
+    else { wx = rnd(0, CFG.world); wy = rnd(0, CFG.world); }
+  }
+  wx = ((wx % CFG.world) + CFG.world) % CFG.world;
+  wy = ((wy % CFG.world) + CFG.world) % CFG.world;
+  const gx0 = Math.floor(wx / GS), gy0 = Math.floor(wy / GS), rr = Math.ceil(radius / GS);
+  let lit = 0;
+  for (let j = -rr; j <= rr; j++) {
+    for (let i = -rr; i <= rr; i++) {
+      const ix = ((gx0 + i) % GW + GW) % GW, iy = ((gy0 + j) % GH + GH) % GH;
+      const idx = iy * GW + ix;
+      if (landMap[idx] < 0.5 || fire[idx] > 0 || soil[idx] < 0.14) continue;
+      const cx = (ix + 0.5) * GS, cy = (iy + 0.5) * GS;
+      if (Math.hypot(wrapD(cx - wx), wrapD(cy - wy)) > radius) continue;
+      if (Math.random() < 0.75) { fire[idx] = 3 + soil[idx] * 6 + Math.random() * 2; lit++; }
+    }
+  }
+  if (lit > 0) {
+    fireIgnitions += lit;
+    if (fireActive === 0) log('野火燃起来了 · 火在旱地上蔓延');
+    fireActive += lit;
+  }
+  return lit;
+}
+
+function stepFire(dt) {
+  const wasActive = fireActive;
+  let active = 0;
+  for (let gy = 0; gy < GH; gy++) {
+    const row = gy * GW;
+    for (let gx = 0; gx < GW; gx++) {
+      const i = row + gx;
+      let ft = fire[i];
+      if (ft <= 0) continue;
+      if (landMap[i] < 0.5 || tideBand[i]) { fire[i] = 0; continue; }
+      ft -= dt;
+      soil[i] = Math.max(0.04, soil[i] - 0.07 * dt);
+      field[i] = Math.min(1.05, field[i] + 0.04 * dt);   // 灰肥
+      // 蔓延：往随机一个邻格窜
+      if (Math.random() < dt * 1.1) {
+        const r4 = (Math.random() * 4) | 0;
+        const nb = r4 === 0 ? (gx + 1 < GW ? i + 1 : row)
+                 : r4 === 1 ? (gx > 0 ? i - 1 : row + GW - 1)
+                 : r4 === 2 ? (gy + 1 < GH ? i + GW : gx)
+                 : (gy > 0 ? i - GW : (GH - 1) * GW + gx);
+        if (landMap[nb] > 0.5 && fire[nb] <= 0 && soil[nb] > 0.15) fire[nb] = 3 + soil[nb] * 6 + Math.random() * 2;
+      }
+      if (ft <= 0 || soil[i] <= 0.06) fire[i] = 0;
+      else { fire[i] = ft; active++; }
+    }
+  }
+  // 火会灼伤站在火上的生命
+  if (active > 0) {
+    for (const c of cells) {
+      if (!c.alive) continue;
+      const gx2 = ((Math.floor(c.x / GS) % GW) + GW) % GW;
+      const gy2 = ((Math.floor(c.y / GS) % GH) + GH) % GH;
+      if (fire[gy2 * GW + gx2] > 0) {
+        c.energy -= 30 * dt; c.hurt = 1;
+        if (c.energy <= 0) { c.die('burn'); fireDeaths++; }
+      }
+    }
+  }
+  fireActive = active;
+  if (active === 0 && wasActive > 0) log('野火熄灭了 · 烧过的地方只剩灰');
 }
 
 function reset() {
   cells = []; newborns = []; puffs = []; events = []; chronicle.length = 0;
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
   deathBy.starve = 0; deathBy.age = 0;
-  deathBy.prey = 0; deathBy.meteor = 0; deathBy.bolt = 0; sawPredator = false;
+  deathBy.prey = 0; deathBy.meteor = 0; deathBy.bolt = 0; deathBy.burn = 0; sawPredator = false;
   cold = 0; coldUntil = 0; shocks.length = 0; bolts.length = 0;
   boltCount = 0; boltKills = 0; boltBurns = 0;
+  fire.fill(0); fireActive = 0; fireIgnitions = 0; fireDeaths = 0;
   storms.length = 0; stormCount = 0; nextStorm = CFG.stormFirst;
   brushDots.length = 0; painting = false; paintMode = null;
   sawGround = false;
@@ -4686,6 +4793,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'x' || e.key === 'X') coldSnap();
   else if (e.key === 'u' || e.key === 'U') { if (!spawnStorm()) log('风暴已满 · 等它们散了再叫'); }
   else if (e.key === 'i' || e.key === 'I') { lightningAt(); }
+  else if (e.key === 'a' || e.key === 'A') { igniteAt(); }
   else if (e.key === 'k' || e.key === 'K') extractGenome();
   else if (e.key === 'v' || e.key === 'V') releaseVial();
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
@@ -4839,6 +4947,7 @@ window.__LIFE__ = {
       storms: { n: storms.length, count: stormCount, next: +Math.max(0, nextStorm - simTime).toFixed(1),
                 list: storms.map(s => ({ x: Math.round(s.x), y: Math.round(s.y), r: Math.round(s.r), power: +s.power.toFixed(2), age: +s.age.toFixed(1), life: +s.life.toFixed(1) })) },
       bolt: { count: boltCount, kills: boltKills, burns: boltBurns, live: bolts.length, death: deathBy.bolt },
+      fire: { active: fireActive, ignitions: fireIgnitions, deaths: fireDeaths, death: deathBy.burn },
       tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
       temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
@@ -4920,6 +5029,7 @@ window.__LIFE__ = {
   coldSnap,
   storm: spawnStorm,
   lightning: lightningAt,
+  ignite: igniteAt,
   tectonic: tectonicEvent,
   paintStroke(mode, pts) {
     if (!Array.isArray(pts) || !pts.length) return null;

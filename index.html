@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · U 风暴 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -318,6 +318,15 @@ const CFG = {
   seaAmp: 0.72,      // 海平面最高能涨到多少（0~1）
   tidePeriod: 20,    // 潮汐周期（秒）：一涨一落 20 秒
   tideAmp: 0.145,    // 潮位振幅（海平面单位）：岸线来回 ±39px，约两格半
+  stormFirst: 80,    // 第一场风暴在第几秒
+  stormMin: 100,     // 两场风暴之间最短
+  stormMax: 190,     // 最长
+  stormRMin: 240,    // 风圈半径最小
+  stormRMax: 400,    // 最大
+  stormSpeed: 46,    // 风暴移动速度（px / 秒）
+  stormLife: 34,     // 一场风暴活多久（秒）
+  stormMaxN: 2,      // 同时最多几场
+  stormPower: 215,   // 风眼附近最大切向风速（px / 秒）
   tecFirst: 55,      // 第一次板块运动
   tecMin: 55,        // 两次板块运动之间最短
   tecMax: 110,       // 最长
@@ -1207,6 +1216,19 @@ class Cell {
     const k = (TAU / CFG.world) * 2;
     this.x += Math.sin(this.y * k) * 16 * dt;
     this.y += Math.cos(this.x * k) * 16 * dt;
+    // 风暴：涡旋把水里的生命扯着转、还往风眼里吸一点
+    if (storms.length) {
+      for (let si = 0; si < storms.length; si++) {
+        const st = storms[si];
+        const sdx = wrapD(this.x - st.x), sdy = wrapD(this.y - st.y);
+        const sd = Math.hypot(sdx, sdy) + 1e-3;
+        if (sd >= st.r) continue;
+        const sf = 1 - sd / st.r;
+        const ssp = CFG.stormPower * st.power * stormEnv(st) * sf * sf;
+        this.x += (-sdy / sd * ssp - sdx / sd * ssp * 0.22) * dt;
+        this.y += ( sdx / sd * ssp - sdy / sd * ssp * 0.22) * dt;
+      }
+    }
     if (this.x < 0) this.x += CFG.world; else if (this.x >= CFG.world) this.x -= CFG.world;
     if (this.y < 0) this.y += CFG.world; else if (this.y >= CFG.world) this.y -= CFG.world;
 
@@ -1521,7 +1543,7 @@ function fmtClock(t) {
 function chronKind(msg) {
   if (/物种|分化|灭绝|活下来/.test(msg)) return 'species';
   if (/传说|撒谎|谎言|怀疑|恐惧|学会|写进染色体|用进废退/.test(msg)) return 'mind';
-  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山/.test(msg)) return 'earth';
+  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山|潮水|潮汐|风暴|气旋/.test(msg)) return 'earth';
   return 'life';
 }
 
@@ -1597,6 +1619,7 @@ function almanacHTML() {
     ['温度（均 / 冷 / 暖）', (st.temp.mean * 100).toFixed(0) + '% / ' + (st.temp.min * 100).toFixed(0) + '% / ' + (st.temp.max * 100).toFixed(0) + '%'],
     ['季节', '第 ' + st.season.year + ' 年 · ' + st.season.name + '（水温偏移 ' + (st.season.off >= 0 ? '+' : '') + (st.season.off * 100).toFixed(0) + '%）'],
     ['昼夜', '第 ' + st.day.day + ' 日 ' + String(Math.floor(st.day.hour)).padStart(2, '0') + ':' + String(Math.floor((st.day.hour % 1) * 60)).padStart(2, '0') + ' · ' + (st.day.night ? '夜' : '昼') + '（光 ' + (st.day.light * 100).toFixed(0) + '%）'],
+    ['风暴（此刻 / 累计）', st.storms.n + ' / ' + st.storms.count + ' · 下一次 ' + st.storms.next + 's 后'],
     ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
     ['习得适温（均偏移 / 次）', (st.tempLearn.mean * 100).toFixed(1) + '% / ' + st.tempLearn.n],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
@@ -1712,6 +1735,8 @@ function serializeWorld() {
     ver: SAVE_VER, t: simTime, uid, births, deaths, maxGeneration,
     deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor },
     cold, coldUntil,
+    storms: storms.map(st => ({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power })),
+    nextStorm, stormCount,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo,
              sawTempLearn, sawTideHigh, sawTideLow },
@@ -1748,6 +1773,10 @@ function loadWorld(d) {
   deathBy.starve = d.deathBy.starve; deathBy.age = d.deathBy.age; deathBy.prey = d.deathBy.prey;
   deathBy.meteor = d.deathBy.meteor || 0;
   cold = d.cold || 0; coldUntil = d.coldUntil || 0; shocks.length = 0; brushDots.length = 0;
+  storms.length = 0;
+  if (Array.isArray(d.storms)) for (const st of d.storms) storms.push({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power });
+  stormCount = d.stormCount || 0;
+  nextStorm = d.nextStorm != null ? d.nextStorm : simTime + CFG.stormMin;
   const f = d.flags || {};
   sawPredator = !!f.sawPredator; sawGround = !!f.sawGround; sawCulture = !!f.sawCulture; sawStale = !!f.sawStale;
   sawDoubt = !!f.sawDoubt; sawLie = !!f.sawLie; sawLander = !!f.sawLander; sawMulti = !!f.sawMulti;
@@ -2760,6 +2789,7 @@ function step(dt) {
   }
   stepField(dt);
   stepSig(dt);
+  stepStorms(dt);
 
   // 物种聚类：每 2 秒重分一次「它是什么」
   speciesTimer += dt;
@@ -3347,6 +3377,40 @@ function draw(t) {
   }
 
   // 生命（按环形拓扑取最近的那一份）
+  for (const st of storms) {
+    const px = cam.x + wrapD(st.x - cam.x), py = cam.y + wrapD(st.y - cam.y);
+    const env = stormEnv(st);
+    if (env <= 0.01) continue;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    // 风圈外沿
+    ctx.strokeStyle = `rgba(150,200,255,${(0.07 * env).toFixed(3)})`;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath(); ctx.arc(px, py, st.r, 0, TAU); ctx.stroke();
+    // 三条螺旋云带
+    for (let arm = 0; arm < 3; arm++) {
+      const a0 = st.rot + arm * (TAU / 3);
+      ctx.beginPath();
+      for (let q = 0; q <= 26; q++) {
+        const u = q / 26;
+        const rr = st.r * (0.10 + 0.90 * u);
+        const ang = a0 + u * 2.4;
+        const wx = px + Math.cos(ang) * rr, wy = py + Math.sin(ang) * rr;
+        if (q === 0) ctx.moveTo(wx, wy); else ctx.lineTo(wx, wy);
+      }
+      ctx.strokeStyle = `rgba(176,216,255,${(0.05 + 0.13 * env).toFixed(3)})`;
+      ctx.lineWidth = 20 + 10 * env;
+      ctx.stroke();
+    }
+    // 风眼
+    ctx.strokeStyle = `rgba(200,235,255,${(0.20 * env).toFixed(3)})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(px, py, st.r * 0.10, 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+
+  // 生命（按环形拓扑取最近的那一份）
   for (const c of cells) {
     const px = cam.x + wrapD(c.x - cam.x);
     const py = cam.y + wrapD(c.y - cam.y);
@@ -3849,6 +3913,7 @@ function updateHUD() {
   const hh = String(Math.floor(di.hour)).padStart(2, '0');
   const mm = String(Math.floor((di.hour % 1) * 60)).padStart(2, '0');
   const dayTxt = `<div><span class="k">时辰</span><b style="color:${di.night ? '#a8c8ff' : '#ffe08a'}">${di.night ? '夜' : '昼'}</b> <span style="opacity:.4">第 ${di.day} 日 ${hh}:${mm} · 光 ${(di.light * 100).toFixed(0)}%</span></div>`;
+  const stormTxt = `<div><span class="k">风暴</span><b style="color:#bfe6ff">${storms.length}</b> <span style="opacity:.4">${storms.length ? '风圈 ' + storms.map(s => Math.round(s.r)).join(' / ') + 'px · ' : ''}下一次 ${Math.max(0, nextStorm - simTime).toFixed(0)}s 后 · 累计 ${stormCount}</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -3895,6 +3960,7 @@ function updateHUD() {
 <div><span class="k">温度</span><b style="color:#ffb07a">均 ${(tempMean * 100).toFixed(0)}%</b> <span style="opacity:.4">冷 ${(tempMin * 100).toFixed(0)}% · 暖 ${(tempMax * 100).toFixed(0)}% · 第${si.year}年 <b style="color:${si.idx === 2 ? '#ffd28a' : si.idx === 3 ? '#a8d8ff' : si.idx === 1 ? '#ffb07a' : '#8ff0c8'}">${si.name}</b>${climateOverlay ? ' · 温度图（箭头 = 洋流）' : ''}</span></div>
 ${ecoTxt}
 ${dayTxt}
+${stormTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -4362,12 +4428,71 @@ function coldSnap(secs = 60) {
   return { until: +coldUntil.toFixed(1) };
 }
 
+/* ── 风暴：会走的涡旋。卷起沉渣、落下雨、把水里的生命扯着走 ── */
+const storms = [];
+let stormCount = 0;
+let nextStorm = 80;
+function stormEnv(st) { return Math.sin(Math.PI * Math.min(1, st.age / st.life)); }
+function spawnStorm(quiet = false) {
+  if (storms.length >= CFG.stormMaxN) return null;
+  const a = rnd(0, TAU), sp = CFG.stormSpeed * rnd(0.75, 1.2);
+  const st = { x: rnd(0, CFG.world), y: rnd(0, CFG.world),
+               vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+               r: rnd(CFG.stormRMin, CFG.stormRMax),
+               life: CFG.stormLife * rnd(0.85, 1.25), age: 0,
+               rot: rnd(0, TAU), power: rnd(0.8, 1.25) };
+  storms.push(st);
+  stormCount++;
+  if (!quiet) log('风暴生成了 · 气旋在海面上转起来 · 风圈 ' + Math.round(st.r) + ' px');
+  return st;
+}
+function stepStorms(dt) {
+  if (simTime >= nextStorm) {
+    nextStorm = simTime + rnd(CFG.stormMin, CFG.stormMax);
+    spawnStorm();
+  }
+  for (let si = storms.length - 1; si >= 0; si--) {
+    const st = storms[si];
+    st.age += dt;
+    st.rot += dt * 2.4 * st.power;
+    st.x = ((st.x + st.vx * dt) % CFG.world + CFG.world) % CFG.world;
+    st.y = ((st.y + st.vy * dt) % CFG.world + CFG.world) % CFG.world;
+    if (st.age >= st.life) {
+      storms.splice(si, 1);
+      log('风暴散了 · 海面重新平静下来');
+    }
+  }
+  // 对场的作用：卷起沉渣、给陆地落雨
+  for (const st of storms) {
+    const env = stormEnv(st);
+    if (env <= 0.02) continue;
+    const r = st.r;
+    const gx0 = Math.floor((st.x - r) / GS), gx1 = Math.floor((st.x + r) / GS);
+    const gy0 = Math.floor((st.y - r) / GS), gy1 = Math.floor((st.y + r) / GS);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const wx = (gx + 0.5) * GS, wy = (gy + 0.5) * GS;
+        const d = Math.hypot(wrapD(wx - st.x), wrapD(wy - st.y));
+        if (d > r) continue;
+        const f = 1 - d / r;
+        const i = (((gy % GH) + GH) % GH) * GW + (((gx % GW) + GW) % GW);
+        // 卷起海床的沉渣（骸骨层）→ 重新回到营养场
+        const lift = Math.min(mem[i], 0.6) * f * env * dt * 0.55;
+        if (lift > 0) { mem[i] -= lift; field[i] = Math.min(1.05, field[i] + lift * 2.6); }
+        // 雨：落在陆地上的水把地力慢慢补回来
+        if (landMap[i] > 0.5 && soil[i] < 1) soil[i] = Math.min(1, soil[i] + 0.10 * f * env * dt);
+      }
+    }
+  }
+}
+
 function reset() {
   cells = []; newborns = []; puffs = []; events = []; chronicle.length = 0;
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
   deathBy.starve = 0; deathBy.age = 0;
   deathBy.prey = 0; deathBy.meteor = 0; sawPredator = false;
   cold = 0; coldUntil = 0; shocks.length = 0;
+  storms.length = 0; stormCount = 0; nextStorm = CFG.stormFirst;
   brushDots.length = 0; painting = false; paintMode = null;
   sawGround = false;
   sawLander = false;
@@ -4461,6 +4586,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'y' || e.key === 'Y') toggleRiver();
   else if (e.key === 'n' || e.key === 'N') meteor();
   else if (e.key === 'x' || e.key === 'X') coldSnap();
+  else if (e.key === 'u' || e.key === 'U') { if (!spawnStorm()) log('风暴已满 · 等它们散了再叫'); }
   else if (e.key === 'k' || e.key === 'K') extractGenome();
   else if (e.key === 'v' || e.key === 'V') releaseVial();
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
@@ -4611,6 +4737,8 @@ window.__LIFE__ = {
       landTrait: +(pop ? cells.reduce((s, c) => s + c.p.land, 0) / pop : 0).toFixed(3),
       sea: +seaLevel.toFixed(3), cycles: glacialCycles,
       tide: { level: +tide.toFixed(3), rising: tideRising, band: tideBandN, period: CFG.tidePeriod, amp: CFG.tideAmp },
+      storms: { n: storms.length, count: stormCount, next: +Math.max(0, nextStorm - simTime).toFixed(1),
+                list: storms.map(s => ({ x: Math.round(s.x), y: Math.round(s.y), r: Math.round(s.r), power: +s.power.toFixed(2), age: +s.age.toFixed(1), life: +s.life.toFixed(1) })) },
       tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
       temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
@@ -4690,6 +4818,7 @@ window.__LIFE__ = {
   toggleRiver,
   meteor,
   coldSnap,
+  storm: spawnStorm,
   tectonic: tectonicEvent,
   paintStroke(mode, pts) {
     if (!Array.isArray(pts) || !pts.length) return null;

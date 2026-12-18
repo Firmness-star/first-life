@@ -226,7 +226,7 @@
 
 <div class="hud" id="stats"></div>
 <div class="hud" id="log"></div>
-<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · U 风暴 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
+<div class="hud" id="hint">点击生命 读染色体 · 点击空地 投营养 · 拖动 画营养 · Shift+拖动 毒潮 · Ctrl+拖动 陨石雨 · Alt+拖动 造陆 · Alt+Shift+拖动 沉海 · H 编年史 · E 世界志 · G 快照 · Y 时间之河 · N 陨石 · X 寒潮 · U 风暴 · I 落雷 · Q 温度图 · T 谱系树（M 换维度）· S 下载快照 · O 读档 · K 抽基因 · V 放基因 · J 镜界 · W 王座战 · D 王朝史 · B 放猎手 · Z 放适温种 · SPACE 暂停 · F 跟随 · R 重启 · +/− 流速</div>
 <div id="insp"></div>
 <div id="tree">
   <div class="th">脑谱系树 · 每一圈是一代 · 青→金→红 = 脑离祖先越来越远</div>
@@ -327,6 +327,9 @@ const CFG = {
   stormLife: 34,     // 一场风暴活多久（秒）
   stormMaxN: 2,      // 同时最多几场
   stormPower: 215,   // 风眼附近最大切向风速（px / 秒）
+  boltEveryMin: 1.2, // 风暴里两次落雷的最短间隔（秒）
+  boltEveryMax: 2.8, // 最长
+  boltR: 90,         // 一道雷波及的半径
   tecFirst: 55,      // 第一次板块运动
   tecMin: 55,        // 两次板块运动之间最短
   tecMax: 110,       // 最长
@@ -1470,6 +1473,7 @@ class Cell {
     deaths++;
     if (cause === 'prey') deathBy.prey++;
     else if (cause === 'meteor') deathBy.meteor++;
+    else if (cause === 'bolt') deathBy.bolt++;
     else if (this.energy <= 0) deathBy.starve++;
     else deathBy.age++;
     const amt = clamp(0.12 + this.r * 0.055 + this.energy / 400, 0.05, 0.9);
@@ -1510,9 +1514,11 @@ let legendMatch = 100;
 let legendsBroken = 0, sawDoubt = false, sawLie = false, sawLander = false, sawMulti = false, sawBare = false, sawSea = false, sawEndo = false, sawRest = false, sawLamarck = false;
 let events = [];
 const hist = { t: 0, pop: [], gen: [] };
-const deathBy = { starve: 0, age: 0, prey: 0, meteor: 0 };
+const deathBy = { starve: 0, age: 0, prey: 0, meteor: 0, bolt: 0 };
 let cold = 0, coldUntil = 0, meteorCount = 0, coldCount = 0;
 const shocks = [];
+const bolts = [];
+let boltCount = 0, boltKills = 0, boltBurns = 0;
 const brushDots = [];
 let painting = false, paintMode = null;
 let lastPaintX = 0, lastPaintY = 0;
@@ -1543,7 +1549,7 @@ function fmtClock(t) {
 function chronKind(msg) {
   if (/物种|分化|灭绝|活下来/.test(msg)) return 'species';
   if (/传说|撒谎|谎言|怀疑|恐惧|学会|写进染色体|用进废退/.test(msg)) return 'mind';
-  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山|潮水|潮汐|风暴|气旋/.test(msg)) return 'earth';
+  if (/海平面|冰期|岛|岸线|陆地|地力|旱地|板块|海床|大陆|山|潮水|潮汐|风暴|气旋|雷|闪电|焦土/.test(msg)) return 'earth';
   return 'life';
 }
 
@@ -1620,6 +1626,7 @@ function almanacHTML() {
     ['季节', '第 ' + st.season.year + ' 年 · ' + st.season.name + '（水温偏移 ' + (st.season.off >= 0 ? '+' : '') + (st.season.off * 100).toFixed(0) + '%）'],
     ['昼夜', '第 ' + st.day.day + ' 日 ' + String(Math.floor(st.day.hour)).padStart(2, '0') + ':' + String(Math.floor((st.day.hour % 1) * 60)).padStart(2, '0') + ' · ' + (st.day.night ? '夜' : '昼') + '（光 ' + (st.day.light * 100).toFixed(0) + '%）'],
     ['风暴（此刻 / 累计）', st.storms.n + ' / ' + st.storms.count + ' · 下一次 ' + st.storms.next + 's 后'],
+    ['雷电（道 / 劈死 / 焦土）', st.bolt.count + ' / ' + st.bolt.kills + ' 只 / ' + st.bolt.burns + ' 格'],
     ['适温 / 失配（寒 / 温 / 热）', (st.tempOpt * 100).toFixed(0) + '% / ' + (st.tempMis * 100).toFixed(0) + '%（' + st.ecotypes.cold + ' / ' + st.ecotypes.mid + ' / ' + st.ecotypes.warm + '）'],
     ['习得适温（均偏移 / 次）', (st.tempLearn.mean * 100).toFixed(1) + '% / ' + st.tempLearn.n],
     ['多细胞 / 内共生', st.bonded + ' / ' + st.endo],
@@ -1733,9 +1740,10 @@ function unb64f32(str) { return new Float32Array(unb64(str).buffer); }
 function serializeWorld() {
   return {
     ver: SAVE_VER, t: simTime, uid, births, deaths, maxGeneration,
-    deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor },
+    deathBy: { starve: deathBy.starve, age: deathBy.age, prey: deathBy.prey, meteor: deathBy.meteor, bolt: deathBy.bolt },
     cold, coldUntil,
-    storms: storms.map(st => ({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power })),
+    storms: storms.map(st => ({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power, nb: st.nextBolt })),
+    boltCount, boltKills, boltBurns,
     nextStorm, stormCount,
     flags: { sawPredator, sawGround, sawCulture, sawStale, sawDoubt, sawLie, sawLander, sawMulti,
              sawBare, sawSea, sawEndo, sawRest, sawLamarck, sawSpecies, sawHighStand, sawEcotype, sawThermo,
@@ -1772,9 +1780,13 @@ function loadWorld(d) {
   simTime = d.t; births = d.births; deaths = d.deaths; maxGeneration = d.maxGeneration;
   deathBy.starve = d.deathBy.starve; deathBy.age = d.deathBy.age; deathBy.prey = d.deathBy.prey;
   deathBy.meteor = d.deathBy.meteor || 0;
+  deathBy.bolt = d.deathBy.bolt || 0;
   cold = d.cold || 0; coldUntil = d.coldUntil || 0; shocks.length = 0; brushDots.length = 0;
   storms.length = 0;
-  if (Array.isArray(d.storms)) for (const st of d.storms) storms.push({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power });
+  if (Array.isArray(d.storms)) for (const st of d.storms) storms.push({ x: st.x, y: st.y, vx: st.vx, vy: st.vy, r: st.r, life: st.life, age: st.age, rot: st.rot, power: st.power,
+      nextBolt: st.nb != null ? st.nb : simTime + rnd(CFG.boltEveryMin, CFG.boltEveryMax) });
+  boltCount = d.boltCount || 0; boltKills = d.boltKills || 0; boltBurns = d.boltBurns || 0;
+  bolts.length = 0;
   stormCount = d.stormCount || 0;
   nextStorm = d.nextStorm != null ? d.nextStorm : simTime + CFG.stormMin;
   const f = d.flags || {};
@@ -3409,6 +3421,23 @@ function draw(t) {
     ctx.beginPath(); ctx.arc(px, py, st.r * 0.10, 0, TAU); ctx.stroke();
     ctx.restore();
   }
+  // 闪电：从高处劈到落点的折线
+  for (const b of bolts) {
+    const k = Math.min(1, b.t / 0.45);
+    const px = cam.x + wrapD(b.x - cam.x), py = cam.y + wrapD(b.y - cam.y);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(200,232,255,${(0.95 * (1 - k)).toFixed(3)})`;
+    ctx.lineWidth = 3.0 * (1 - k) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(px + b.pts[0][0], py - 280);
+    for (let q = 1; q < b.pts.length; q++) ctx.lineTo(px + b.pts[q][0], py - 280 + 280 * b.pts[q][1]);
+    ctx.stroke();
+    ctx.fillStyle = `rgba(190,225,255,${(0.5 * (1 - k)).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(px, py, 5 + 22 * k, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
 
   // 生命（按环形拓扑取最近的那一份）
   for (const c of cells) {
@@ -3914,6 +3943,7 @@ function updateHUD() {
   const mm = String(Math.floor((di.hour % 1) * 60)).padStart(2, '0');
   const dayTxt = `<div><span class="k">时辰</span><b style="color:${di.night ? '#a8c8ff' : '#ffe08a'}">${di.night ? '夜' : '昼'}</b> <span style="opacity:.4">第 ${di.day} 日 ${hh}:${mm} · 光 ${(di.light * 100).toFixed(0)}%</span></div>`;
   const stormTxt = `<div><span class="k">风暴</span><b style="color:#bfe6ff">${storms.length}</b> <span style="opacity:.4">${storms.length ? '风圈 ' + storms.map(s => Math.round(s.r)).join(' / ') + 'px · ' : ''}下一次 ${Math.max(0, nextStorm - simTime).toFixed(0)}s 后 · 累计 ${stormCount}</span></div>`;
+  const boltTxt = `<div><span class="k">雷电</span><b style="color:#cfe6ff">${boltCount}</b> <span style="opacity:.4">道 · 劈死 ${boltKills} 只 · 焦土 ${boltBurns} 格</span></div>`;
 
   // 传说 vs 现状：祖先怕的方向，现在还危险吗？
   let cx = 0, cy = 0;
@@ -3961,6 +3991,7 @@ function updateHUD() {
 ${ecoTxt}
 ${dayTxt}
 ${stormTxt}
+${boltTxt}
 ${cold > 0.02 || coldUntil > simTime ? `<div><span class="k">寒潮</span><b style="color:#a8d8ff">${(cold * 100).toFixed(0)}%</b> <span style="opacity:.4">光合停摆 · 剩 ${Math.max(0, coldUntil - simTime).toFixed(0)}s</span></div>` : ''}
 <div><span class="k">物种</span><b style="color:#8ff0c8">${spList.length}</b> <span style="opacity:.4">${spTop ? spTop.name + ' 占 ' + (spTop.n / Math.max(1, pop) * 100).toFixed(0) + '%' : '尚未分化'}</span></div>
 <div><span class="k">多细胞</span><b style="color:#d8b4fe">${bonded}</b> <span style="opacity:.4">抱在一起 · 群体 ${clusters}</span></div>
@@ -4440,7 +4471,8 @@ function spawnStorm(quiet = false) {
                vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
                r: rnd(CFG.stormRMin, CFG.stormRMax),
                life: CFG.stormLife * rnd(0.85, 1.25), age: 0,
-               rot: rnd(0, TAU), power: rnd(0.8, 1.25) };
+               rot: rnd(0, TAU), power: rnd(0.8, 1.25),
+               nextBolt: simTime + rnd(CFG.boltEveryMin, CFG.boltEveryMax) };
   storms.push(st);
   stormCount++;
   if (!quiet) log('风暴生成了 · 气旋在海面上转起来 · 风圈 ' + Math.round(st.r) + ' px');
@@ -4483,15 +4515,81 @@ function stepStorms(dt) {
         if (landMap[i] > 0.5 && soil[i] < 1) soil[i] = Math.min(1, soil[i] + 0.10 * f * env * dt);
       }
     }
+    // 雷：风圈里随机落下一道闪电
+    if (env > 0.25 && simTime >= (st.nextBolt || 0)) {
+      st.nextBolt = simTime + rnd(CFG.boltEveryMin, CFG.boltEveryMax);
+      const ba = rnd(0, TAU), br = Math.sqrt(Math.random()) * st.r * 0.85;
+      lightningAt(st.x + Math.cos(ba) * br, st.y + Math.sin(ba) * br);
+    }
   }
+  // 闪电余辉
+  for (let bi = bolts.length - 1; bi >= 0; bi--) {
+    bolts[bi].t += dt;
+    if (bolts[bi].t > 0.45) bolts.splice(bi, 1);
+  }
+}
+
+/* 落雷：劈死/灼伤附近的生命，劈在陆地上把地力烧成灰肥 */
+function lightningAt(tx, ty, quiet = false) {
+  let x = tx, y = ty;
+  if (typeof x !== 'number' || typeof y !== 'number') {
+    if (cells.length) { const c = cells[(Math.random() * cells.length) | 0]; x = c.x + rnd(-30, 30); y = c.y + rnd(-30, 30); }
+    else { x = rnd(0, CFG.world); y = rnd(0, CFG.world); }
+  }
+  x = ((x % CFG.world) + CFG.world) % CFG.world;
+  y = ((y % CFG.world) + CFG.world) % CFG.world;
+  const R = CFG.boltR;
+  let killed = 0, hurt = 0, burned = 0;
+  for (const c of cells) {
+    if (!c.alive) continue;
+    const d = Math.hypot(wrapD(c.x - x), wrapD(c.y - y));
+    if (d > R) continue;
+    const k = 1 - d / R;
+    if (d < R * 0.35) {
+      c.energy -= 40 + 60 * k;
+      if (c.energy <= 0) { c.die('bolt'); killed++; }
+      else { c.hurt = 1; hurt++; }
+    } else {
+      c.energy *= 0.72; c.hurt = 1; hurt++;
+    }
+  }
+  // 焦土：雷劈在陆地上，一部分地力被烧成灰肥（直接进营养场）
+  const gx0 = Math.floor(x / GS), gy0 = Math.floor(y / GS), rr = Math.ceil(R / GS);
+  for (let j = -rr; j <= rr; j++) {
+    for (let i = -rr; i <= rr; i++) {
+      const ix = ((gx0 + i) % GW + GW) % GW, iy = ((gy0 + j) % GH + GH) % GH;
+      const idx = iy * GW + ix;
+      if (landMap[idx] < 0.5) continue;
+      const cx = (ix + 0.5) * GS, cy = (iy + 0.5) * GS;
+      const d = Math.hypot(wrapD(cx - x), wrapD(cy - y));
+      if (d > R) continue;
+      const k = 1 - d / R;
+      const take = Math.min(soil[idx], 0.10 * k);
+      soil[idx] -= take;
+      field[idx] = Math.min(1.05, field[idx] + take * 1.4);
+      if (take > 0.01) burned++;
+    }
+  }
+  // 折线：落雷的锯齿路径
+  const pts = [];
+  let ddx = 0;
+  for (let q = 0; q <= 6; q++) { ddx += rnd(-16, 16); ddx *= 0.72; pts.push([ddx, q / 6]); }
+  bolts.push({ x, y, t: 0, pts });
+  boltCount++; boltKills += killed; boltBurns += burned;
+  if (!quiet) {
+    if (killed > 0) log('雷劈了下来 · 劈死 ' + killed + ' 只 · 伤 ' + hurt + ' 只' + (burned >= 10 ? ' · 焦土 ' + burned + ' 格' : ''));
+    else if (burned >= 12) log('雷落在陆地上 · 烧起 ' + burned + ' 格焦土');
+  }
+  return { x: +x.toFixed(0), y: +y.toFixed(0), killed, hurt, burned };
 }
 
 function reset() {
   cells = []; newborns = []; puffs = []; events = []; chronicle.length = 0;
   births = 0; deaths = 0; pop = 0; maxGeneration = 0; simTime = 0;
   deathBy.starve = 0; deathBy.age = 0;
-  deathBy.prey = 0; deathBy.meteor = 0; sawPredator = false;
-  cold = 0; coldUntil = 0; shocks.length = 0;
+  deathBy.prey = 0; deathBy.meteor = 0; deathBy.bolt = 0; sawPredator = false;
+  cold = 0; coldUntil = 0; shocks.length = 0; bolts.length = 0;
+  boltCount = 0; boltKills = 0; boltBurns = 0;
   storms.length = 0; stormCount = 0; nextStorm = CFG.stormFirst;
   brushDots.length = 0; painting = false; paintMode = null;
   sawGround = false;
@@ -4587,6 +4685,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'n' || e.key === 'N') meteor();
   else if (e.key === 'x' || e.key === 'X') coldSnap();
   else if (e.key === 'u' || e.key === 'U') { if (!spawnStorm()) log('风暴已满 · 等它们散了再叫'); }
+  else if (e.key === 'i' || e.key === 'I') { lightningAt(); }
   else if (e.key === 'k' || e.key === 'K') extractGenome();
   else if (e.key === 'v' || e.key === 'V') releaseVial();
   else if (e.key === 'j' || e.key === 'J') { if (!mirrorBusy) runMirror(); }
@@ -4739,6 +4838,7 @@ window.__LIFE__ = {
       tide: { level: +tide.toFixed(3), rising: tideRising, band: tideBandN, period: CFG.tidePeriod, amp: CFG.tideAmp },
       storms: { n: storms.length, count: stormCount, next: +Math.max(0, nextStorm - simTime).toFixed(1),
                 list: storms.map(s => ({ x: Math.round(s.x), y: Math.round(s.y), r: Math.round(s.r), power: +s.power.toFixed(2), age: +s.age.toFixed(1), life: +s.life.toFixed(1) })) },
+      bolt: { count: boltCount, kills: boltKills, burns: boltBurns, live: bolts.length, death: deathBy.bolt },
       tectonics: { up: tecUp, down: tecDown, next: +Math.max(0, nextTectonic - simTime).toFixed(1) },
       temp: { mean: +tempMean.toFixed(3), min: +tempMin.toFixed(3), max: +tempMax.toFixed(3),
               occ: +(pop ? cells.reduce((s, c) => s + sampleArr(temp, c.x, c.y), 0) / pop : 0).toFixed(3) },
@@ -4819,6 +4919,7 @@ window.__LIFE__ = {
   meteor,
   coldSnap,
   storm: spawnStorm,
+  lightning: lightningAt,
   tectonic: tectonicEvent,
   paintStroke(mode, pts) {
     if (!Array.isArray(pts) || !pts.length) return null;
